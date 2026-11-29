@@ -81,6 +81,19 @@ export async function toggleGyro(): Promise<boolean> {
   }
 }
 
+/** Phase 52: CENTRE GYRO — re-zero the tilt neutral point without
+ * toggling steering off and on (the Settings button). The next
+ * orientation event re-captures `neutral` through the same
+ * first-sample path an arm uses, so the player holds the phone
+ * exactly how they'll play and taps Centre. Returns false (and
+ * says nothing) when gyro is off — the caller owns that message. */
+export function calibrateGyro(): boolean {
+  if (!enabled) return false;
+  calibrated = false; smooth = 0; rawTilt = 0;
+  toast("Gyro centred — hold the phone how you'll play");
+  return true;
+}
+
 /** Whether the player previously chose gyro (listener re-arms on next tap). */
 export function gyroPreferred(): boolean {
   try { return localStorage.getItem("harborfall-gyro") === "1"; } catch { return false; }

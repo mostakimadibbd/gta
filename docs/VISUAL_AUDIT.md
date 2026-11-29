@@ -2340,3 +2340,554 @@ rows). No new eager chunks.
   day-scoped ambient persistence). Playability remains
   the user's own smoke test — the consolidated list is
   in docs/RELEASE_3_0.md.
+
+## Phase 51 — driving feel (body, tyres, speed, sound)
+
+- **The body moves like it has weight.** Cars already had
+  C++ weight-transfer pitch/roll, capped conservatively;
+  Phase 51 adds a visible presentation layer on top: a
+  van or muscle car now leans hard enough to read in a
+  slalom, dives under braking and squats on launch, and
+  mounting a kerb at speed dips the body and lets it
+  settle over ~half a second instead of teleporting to
+  the new ride height. Sports kinds stay visibly flatter
+  — the difference between a Sovereign and a van in a
+  corner is now something you can see, not just feel.
+- **Tyres have character.** The sharp cars hold a line
+  longer; a muscle car or van breaks away earlier and
+  slides wider on the handbrake. It's a ±7% grip shift
+  in the model's own terms — lap feel changes, drift
+  scoring does not (the feed reads raw steering, as it
+  has since Phase 44).
+- **Speed reads.** The FOV widening now runs to +10°
+  by ~120 kph; wind noise rises with speed; past
+  ~105 kph the camera carries a faint tremor, and dirt
+  or sand at speed buzzes it harder. No literal speed
+  lines — the HUD stays clean and photo mode stays
+  honest.
+- **Impacts spark.** Wall hits throw a graded fan of
+  orange sparks at the struck end; dragging a flank
+  along a wall with the wheel wound in throws a second
+  fan and scrapes audibly. Damage, shake and thuds are
+  the Phase 21 rules — the sparks are presentation on
+  top, and panel deformation beyond the existing dents
+  is not claimed.
+- **The engine sounds like an engine.** The old hum
+  tracked road speed linearly. The new voice tracks
+  revs: five gear bands per car, a drop at every shift,
+  a blip when you floor it from rest, a fall as you lift
+  off. Motorcycles sing higher, boats lower. The
+  bicycle — which the old hum also sounded for — is
+  quiet now, as a bicycle should be.
+- **Not claimed:** no new top speeds, no drift-score
+  change, no FPS figure. Whether the feel is right is
+  the player's verdict on the smoke list, as always.
+
+## Phase 52 — controls complete (gamepad, camera settings, haptics, input integrity)
+
+- **The gamepad works as a whole controller now, not a
+  driving wheel with buttons attached.** The audit found
+  the pad's button layer had been silently half-broken
+  since key remapping landed (Phase 14): pad presses
+  dispatched synthetic key events with no key CODE, and
+  every handler that reads the code — enter/exit car,
+  interact prompts, phone, weapon cycle, jump — never
+  saw them. Driving worked because driving reads key
+  names, which masked it. The pad now dispatches the
+  player's current binding codes (remap a verb and the
+  pad follows it), A is a true hold (hold-E actions —
+  break-ins, shop counters, service channels — work from
+  the pad), RB held on foot is the surrender, Select is
+  the big map, and on foot LT aims while RT fires
+  (automatics included). Sticks use a proper radial
+  deadzone — direction is preserved and only magnitude
+  is rescaled, so a slight diagonal no longer dies on
+  one axis.
+- **The camera has speed and direction settings.** Phone
+  → Settings → Controls & camera: camera speed
+  (Low/Normal/High — Normal is exactly the speed the
+  game has always had) scales the mouse orbit, every
+  drag-look and the pad stick; invert-Y flips the
+  drag-look cameras and the pad stick. Stated honestly
+  in the Settings tip itself: the mouse orbit keeps its
+  direction, because the orbit control has no invert
+  switch.
+- **Your phone buzzes when the car does.** Impacts
+  vibrate with the Phase 51 impact grades — a short tap
+  for a brush, a longer thud for a wall hit — and
+  busted/wasted land as a double pulse / a long buzz.
+  Phones only, behind a Settings toggle, and a silent
+  no-op on anything without a vibration motor.
+- **Typing is never a verb.** The audit found the six
+  interact-tracker handler pairs had no typing guard:
+  an "e" typed in multiplayer chat at a shop counter
+  armed the hold-to-buy clock, and an "r" typed while
+  parked in a garage zone with a damaged car would have
+  charged a repair. Every key handler in the game now
+  sits behind the same guard; a keyup inside an input
+  disarms a hold instead of firing it.
+- **Not claimed:** no new verbs were invented this
+  round — the work was making every existing verb
+  reachable from every input, and proving the paths
+  that were quietly broken. Pad-only play is on the
+  smoke list; the agent cannot hold a controller.
+
+## Phase 53 — fighting (melee system, brawlers, weapon feel)
+
+- **The audit found the touch buttons had the gamepad's
+  old disease.** Phase 52 fixed pad presses dispatching
+  key events with no key CODE; the touch layer had the
+  same bug untouched — its E button, car EXIT, JUMP and
+  DRIFT were all dead, because every one of those
+  handlers reads the code and touch sent none (gas,
+  brake and crouch read the key name, which masked it —
+  exactly how driving masked the pad bug). Touch now
+  resolves codes from your live bindings, same as the
+  pad: remap interact and the touch E follows.
+- **Fists and the bat are a fighting system now.** Tap
+  to punch; tap again inside the window and the chain
+  escalates — jab, left hook, a committed finisher —
+  each step posing differently and hitting harder.
+  Hold the press and release for a haymaker. Hits
+  accumulate: a civilian reels (stagger — rocked back,
+  arms out) and then drops; the knockdown durations
+  are the ones the punch and bat always had. Every
+  connect flashes the hitmarker at screen centre with
+  a tick; a knockdown turns it amber and lands with a
+  low thump.
+- **Some locals fight back.** Every fifth pedestrian
+  is a brawler: hit one and it usually stands its
+  ground — closes in, winds up a swing you can read
+  (the arm climbs for the whole wind-up), and chops.
+  Step out of reach, stagger it mid-wind-up, block
+  (hold aim with fists/bat out — quarter damage, costs
+  stamina) or dodge through it (K / R3 / middle-click /
+  the touch DODGE button — a short step with real
+  i-frames). Bystander brawlers may pile in, up to
+  three. Civilians still just run. Police are not in
+  this system at all — officers still walk up and
+  arrest; nobody in Port Sable shoots at you, and this
+  phase gave nobody a gun.
+- **Guns kick and wander honestly.** Each shot now
+  kicks the camera by the weapon's own recoil and the
+  view springs back; hold an automatic down and the
+  cone blooms wider the longer you fire, settling when
+  you ease off. Stated plainly: **there is no reload
+  in this game** — weapons carry per-kind ammo pools
+  that run dry; no fake reload was bolted on to look
+  the part.
+- **One table, both directions.** Every melee number
+  — your damage, the brawler's damage, toughness,
+  block and dodge costs — lives in one module
+  (game/melee.ts); the swing that hurts you deals
+  exactly the light attack's damage.
+- **Not claimed:** the agent cannot swing a fist —
+  combo feel, brawler fairness and bloom spread are
+  on the smoke list for the user's hands. The brawler
+  swing is a posed wind-up on the existing humanoid
+  rig, not motion capture; block is melee-only by
+  design and says so in the Help text.
+
+## Phase 54 — realism visuals (buildings, foliage, surfaces)
+
+- **The audit found one live bug in the new weapon
+  feel:** spread bloom survived a weapon switch — empty
+  the SMG in a long burst, tap Q, and the pistol's first
+  shot inherited the whole bloom. Bloom is now zeroed
+  the frame the selected weapon changes. Everything
+  else from Phase 53 re-verified in code: touch buttons
+  follow a remap on the next press and can't strand a
+  key behind the pause menu (entering pause clears the
+  key set); the touch GAS code can never collide with a
+  remapped verb because the movement codes are reserved
+  and can never be bound; the melee ledger is per-ped;
+  dodge i-frames and the brawler AI read the same
+  clock; block recomputes every frame from the weapon
+  actually in hand; the brawler cap clears itself when
+  you leave (brawls end in flight past 30u).
+- **Before: every building wore the same windows.**
+  Each building's visible wall is a slightly larger
+  shell box textured with the window grid — and that
+  texture was stretched 0..1 across every face. A
+  three-storey block and a downtown tower showed the
+  same 6 × 12 panes in the same places, panes swelling
+  to metres wide on small buildings, and at night the
+  same rooms lit in the same pattern on every facade
+  in the city. **After:** each building's geometry
+  tiles the window texture at a constant world size
+  (a pane is ≈1.5 m wide, a floor ≈1.35 m, whatever
+  the building) with a per-building offset, so each
+  facade shows a different slice — different lit
+  rooms at night, grime in different places by day.
+  The wall beneath tiles horizontally to match; brick
+  tiles fully, while the panel/plaster/steel facades
+  keep their painted top-to-base gradient anchored.
+  Same textures, same materials, same draw calls —
+  the change is entirely in the geometry's UVs, so
+  it costs nothing per frame on any tier. The three
+  streamed districts got the same fix on their own
+  facades.
+- **Before: flat-colour suburbs and villas.** Ferry
+  Quarter house walls and the Northgate mansion row
+  were bare tinted boxes, and each lawn was a flat
+  green slab. **After:** the walls wear the plaster
+  surface (the real CC0 photograph on Medium/High,
+  the procedural canvas on Low) tinted per house, and
+  the lawn slab wears the grass texture.
+- **Before: toy trees.** The pines were three stacked
+  cones in flat colours and the bushes flat blobs —
+  the last primitives in the city that read as toys at
+  street level. **After:** a clustered leaf-noise
+  texture (dark cores, mid clusters, pale tips) maps
+  every pine tier, bush, planter and hedge; the
+  seasonal colour turn still rides on top, so autumn
+  still turns them amber — now with leaf texture in
+  the colour instead of flat shading. The cones that
+  remain elsewhere are honest shapes (pyramid roofs,
+  beach umbrellas, crop rows, grass tufts) and stay.
+- **Checked and already real — no change made:**
+  roads carry grain, cracks, repair patches and
+  roughness maps (photographs on Medium/High), and
+  rain genuinely reads at street level — wetness
+  drives gloss and puddle reflections and lingers
+  about two and a half minutes while the street
+  dries; the sky has its cloud layer (eleven drifting
+  sprites whose cover follows the weather); fog
+  colour follows the time of day and the rain; sun
+  shadows follow you on a snapped grid so they never
+  swim. Characters were re-checked at talking
+  distance: skin, cloth weave and faces are textured
+  throughout; the only smooth parts are the ones that
+  should be (zips, soles, shoe leather).
+- **Not done, on purpose:** the sun's light colour
+  does not warm at golden hour — the five personal
+  themes own that colour and a hard-coded warm would
+  fight the noir and midnight themes; the sun disc,
+  sky, clouds and fog already carry the dusk warmth.
+  And the standing ceiling stands: this is
+  realistic-styled procedural rendering in a browser,
+  not photorealism, and the reflections remain
+  ray-traced-style (SSR + planar), labelled as such.
+
+## Phase 55 — world life (traffic and peds react like a city)
+
+- **The audit of Phase 54 came back clean — no fix
+  needed:** the UV rewrite touches no vertex positions
+  (and the placement audit reads world data, not
+  meshes; it re-ran clear); the facade's base-anchored
+  gradient is the right call because the window shell
+  covers the wall's middle — only the base sliver
+  (grime end) and crown sliver (sun end) ever show;
+  the foliage texture multiplies under the seasonal
+  tints exactly as painted; bloom can only reset on a
+  genuine, player-made weapon change; and the streamed
+  districts' RepeatWrap change touches only their own
+  texture instances.
+- **Traffic now answers the city:** fire a shot and
+  drivers within earshot break and flee — faster,
+  running lights, with a visible startle jink — while
+  still braking for your car and never driving through
+  anyone. Crash into something and nearby drivers
+  brake and rubberneck for a beat. Get wanted and a
+  patrol car coming up behind traffic makes it pull
+  over: brake lights on, easing toward the kerb until
+  the lights pass. (The bus holds its route; a driver
+  already fleeing doesn't pull over.)
+- **Peds answer you:** walk a sidewalk with a gun out
+  and the nearest people freeze with their hands up,
+  facing you; the rest run. Aiming stretches the
+  effect. Pass a ped at speed with a whisker to spare
+  and they jump back with a flinch — sometimes a shout.
+- **Incidents draw a crowd:** a real crash or a street
+  fight starting turns a few bystanders into gawkers —
+  they stop, face the scene, and half of them raise a
+  phone and film it (screen glow at night), then drift
+  off after a few seconds.
+- **Crowds have a murmur now:** stand among three or
+  more peds and a low procedural chatter rises every
+  few seconds — band-passed voice-like syllables,
+  atmosphere only. It is NOT voice acting; nobody is
+  saying words. The crowd goes quiet for a few seconds
+  after any incident.
+- **Checked and already real — no change made:**
+  traffic already braked for your car, queued, honked
+  when blocked, and pulled over for your horn; peds
+  already broke from gunfire and hurry through rain
+  to the awnings (there are no ped umbrellas — the
+  beach ones are props); the ambient bed is the
+  dynamic score plus the menu's waves and gulls —
+  there is no separate city hum, and none was faked.
+
+## Phase 56 — police & pursuit (the chase reads coordinated)
+
+- **The audit of Phase 55 fixed two reaction bugs:**
+  a brawler recruited into a fight while his hands
+  were up (to your bat) kept the surrender pose over
+  his own swing — joining a fight now drops the
+  hands, in state and in pose. And gawkers are no
+  longer re-booked by the next incident: a chain of
+  crashes used to keep the same few peds frozen,
+  repointed at each new wreck — one incident, one
+  crowd now. The rest verified clean in code: the
+  incident stamp is consumed exactly once (pause
+  included), the police yield is a visual lean only
+  (the physical car never moves sideways), a shove
+  lands on a surrendering ped exactly as documented,
+  near-misses can't be farmed by slow traffic, and
+  the crowd chatter can't fire in menus or indoors.
+- **Chases have a shape now:** at 3★+ the second
+  patrol car stops chasing your bumper and races
+  ahead of you, then holds a rolling pace in your
+  path — you steer around a moving wall. At 4★+ a
+  car alongside your rear quarter lunges across it:
+  the shove you feel is the ordinary collision
+  physics, not a scripted force, and it comes a few
+  times a chase, not as a constant grind.
+- **On foot, the law gets out of the car:** at 2★+
+  a patrol car that pulls up near you puts an
+  officer out. He runs the alleys the cars can't —
+  faster than your walk, slower than your sprint.
+  Stand and he grabs (the bust meter climbs); sprint
+  and he commits to a tackle, arms wide, at the spot
+  you were standing — dodge or sidestep and he eats
+  the pavement for a second while you run.
+- **Losing them feels different:** break sight and
+  the units converge on where you were, then spread
+  out in a widening fan instead of circling one
+  fixed ring. And at 4★+ the helicopter is no longer
+  a life sentence: it holds its spot only while you
+  are out under the sky — crouch against a wall or
+  step indoors and even the heli loses the thread,
+  the search clock runs, and stars can fall again.
+  (Before this pass, 4★+ could never cool down by
+  hiding, and the Fixer could never take your call —
+  no escape line existed. The §4 ladder table in the
+  BLUEPRINT is the full per-star account.)
+- **Checked and already real — no change made:**
+  spike strips already lie between the roadblock
+  cars at 4★+ (drive one at speed and the tyre goes,
+  exactly as Phase 6 built it), and the patrol's
+  "radio" is already one shared last-known record
+  updated the step anyone sees you — there was no
+  second system to build.
+
+## Phase 57 — sound design (the city sounds as good as it looks)
+
+- **The audit of Phase 56 found no defects:**
+  pursuit targets are steering points the blocked-
+  step refuses (a block point over water parks the
+  unit at the shoreline, never in it); PIT cooldowns
+  are absolute timestamps dormancy can only expire;
+  the foot officer retires the step his car stands
+  down and his rig hides with the same flag; the
+  tackle reads the dodge's own clock; and the
+  helicopter's cover break cannot be held from a
+  car seat — inCover is forced false in any vehicle.
+- **Sirens have a place in the world now:** the wail
+  used to play at one fixed volume whenever you
+  were wanted — a unit two districts away sounded
+  like one on your bumper. Its gain now follows the
+  nearest unit's distance (loud on your bumper,
+  gone by ~85u) and its pitch bends a few percent
+  with the closing rate, so a gaining unit sounds
+  like it's gaining. Your own ambulance/fire siren
+  stays on your roof, as it should.
+- **Horns and the tram chime stay in their streets:**
+  both faded by distance and silent beyond earshot
+  (~58u / ~65u) — before, every blocked driver in
+  the active pool honked at full volume and every
+  Sable Line stop chimed city-wide.
+- **Rain you can hear:** the rain was silent — only
+  thunder had a voice. A soft noise wash now builds
+  and dies with the same rain amount that drives
+  the particles, and ducks to a patter on the roof
+  when you step indoors.
+- **Your feet are on the ground:** footsteps land
+  once a stride, voiced by the surface — concrete
+  taps, grass and sand land duller and longer,
+  indoor floors knock quietly. Crouch and they
+  soften; sprint and they lengthen. (Measured from
+  your real movement — a respawn teleport lands
+  silently.)
+- **The harbour sounds like a harbour:** near open
+  water, gulls cry through the day and a ship's
+  horn rolls across the bay every half-minute or
+  so. Before this pass the only gulls in the game
+  lived in the menu theme and stopped at Play.
+- **Interiors sound like interiors:** step inside
+  and the city's sharp sounds — shots, horns, the
+  siren outside — dull through the wall over a
+  third of a second, while the room's own music
+  stays clear. The photo capture also got a real
+  shutter click in place of the borrowed UI tick.
+
+### The audio audit — mix discipline (Phase 57)
+
+Every voice now lands on **one master compressor**
+(DynamicsCompressor, threshold −16 dB, ratio 5:1)
+before the output. Before this pass each source
+connected straight to the destination and summed
+peaks could clip unchecked; the compressor is the
+mechanism that keeps a shotgun blast + score +
+siren stack from clipping, not a levels promise.
+Bus levels at the master, loudest first:
+
+| Voice | Path | Peak level |
+|---|---|---|
+| Shotgun blast | sfx bus | 0.55 transient |
+| Player shots / crash | sfx bus | 0.30–0.40 transient |
+| Menu theme master | own bus | 0.50 |
+| Ambient score bus | musicBus | 0.50 (layers fade-keyed) |
+| Sable Tunes bus | musicBus | 0.42 |
+| Club Solace master | own bus | 0.40 |
+| Engine voice | direct | ≤ 0.059 |
+| Siren wail | sfx bus | ≤ 0.055, distance-scaled |
+| Wind voice | direct | ≤ 0.15 at top speed |
+| Rain voice | direct | ≤ 0.13 at full storm, ×0.3 indoors |
+| Footsteps | sfx bus | ≤ 0.05 tap + 0.018 thump |
+| Chatter / gulls | sfx bus | ≤ 0.044 / 0.020 |
+
+- **Priority (unchanged, Phase 46):** Tunes >
+  room hold > score > silence; missions carry sfx
+  stings only. The muffle is a filter on the sfx
+  bus, never a gain — it cannot unmute or duck
+  music, and the N mute still governs every voice
+  in the table (one-shots early-return on it; the
+  persistent voices are zeroed by toggleMute and
+  re-gated on every call).
+
+## Phase 58 — gameplay variety (two new reasons to play between missions)
+
+- **The audit of Phase 57 found no defects:**
+  the master chain is single-routed (the only
+  connect to ctx.destination in the client is the
+  compressor's own; theme/club/Tunes/score buses
+  are each created once behind their guards and
+  disconnected on stop); the siren's proximity
+  feed defaults to 999 the step the last cop
+  deactivates, so the wail cannot outlive its
+  cop; the rain voice's target reaches true zero
+  as rainAmt decays (the loop idles silent, by
+  the wind voice's design); footsteps are gated
+  off the tram and the bus and skip teleports on
+  the < 14 u/s gate; and the interior muffle
+  ramps by setTargetAtTime on the door edge, so
+  rapid crossings re-target it — it cannot stick
+  at 950 Hz outdoors.
+- **Clean-cab streaks (taxi depth):** settleFare
+  — still the only place tip maths lives — grows
+  a clean ride's tip by +10% per banked clean
+  fare (cap +50%), applied after the zeroing
+  rules so the streak can never resurrect a
+  refused tip. One definition of clean
+  (fareWasClean: dmg ≤ 2, and zero knocks for a
+  nervous fare) is read by the tip and by the
+  streak record alike. The streak shows in the
+  completion message's note, in a Phone → Jobs
+  row with the rules in plain language, and as
+  the best streak in SableBank's taxi totals.
+  It persists inside the existing job-stats key
+  — no new census key.
+- **The Postcards' second desk:** five new
+  postcards whose subjects are the living city
+  itself — a driver mid-yield for a closing
+  patrol, a crowd filming an incident, a
+  pedestrian's hands-up surrender, a PIT nudge
+  at 4★+, and a fresh crash's aftermath. Each
+  check reads live state at the shutter press
+  (yield windows, gawker mode, surrender timers,
+  PIT timestamps, the incident record) and the
+  phone states exactly that — the no-image-
+  recognition honesty of the first eight is
+  unchanged. The Loft's Postcard Wall rehangs
+  in two centred rows: the original eight keep
+  their spacing on top, the new five hang below,
+  and the plaque rides higher. A player who held
+  the full set at v3.0 holds 8/13 again until
+  the second desk is shot — stated in the
+  BLUEPRINT, not hidden.
+- **Skipped, on the record:** a street-race
+  time-trial series (racing is already the
+  deepest activity family — Cup, Slide Series,
+  Regatta, street challenges) and hidden Sable
+  pearls (a session token hunt already exists at
+  the spawn plaza; twenty pearls would need new
+  plumbing across the lazy district chunks for
+  less than the two picks add).
+- **Verification:** build PASS ≈652.3 kB gzip
+  initial (+0.15% over Phase 57; streamed chunks
+  lazy as ever); placement audit ALL PLACEMENTS
+  CLEAR (its §12 pin grows 8 → 13 with the new
+  ids required anchorless); pytest 48/48; and a
+  headless harness over the new maths, 26/26 —
+  streak scaling and cap, the zeroing rules
+  beating the streak, fareWasClean's corners,
+  and all five postcard tests against stubbed
+  live state. Playability remains the user's
+  verdict — the smoke list is in the Phase 58
+  report.
+
+## Phase 59 — performance & stability marathon (an audit round: nothing visual is claimed)
+
+- **The audit of Phase 58 found no defects:**
+  the streak's +% prices the streak banked
+  before the fare (the completion site passes
+  J.taxiStreak to settleFare before its own
+  increment runs); a fare settles exactly once
+  (cash, stats and the phase flip land in one
+  synchronous block, and the abandonment path
+  pays nothing); NG+ zeroes the live streak
+  and never writes jobStats, so the best
+  survives; the placement audit's §12 pin
+  requires all seven anchorless postcards to
+  stay anchorless, so a future anchor edit
+  fails the audit; the Postcard Wall's two
+  centred rows and raised plaque check out
+  geometrically; and a v3.0 8/8 save loads as
+  8/13 with no phantom sales.
+- **The marathon censuses, all clean, with
+  their enumerations in the BLUEPRINT's
+  Phase 59 note:** persistence (65
+  harborfall-* literals — 62 slot-prefixed
+  storage keys, the exempt meta key, two
+  event names — identical to Phase 49;
+  Phase 58 added no key, verified by
+  enumeration; namespacing has no raw
+  bypass); stand-down (every Phase 51–58
+  system traced under bust/wasted/sleep/
+  NG+/interior/status — no system keeps
+  running or paying out; the rain voice is
+  world ambience keyed to the weather itself
+  and is classified by design); money
+  exactly-once (streak tips, second-desk
+  purses, the Crown escrow and business
+  events spot-re-checked); performance (no
+  per-frame allocation and no new O(n²) in
+  the run's frame code; the one
+  allocation-heavy block, the depenetration
+  sweep, is Phase 25/26 code on its
+  documented 1 Hz cadence); physics
+  (physics.cpp and GamePhysics.ts untouched
+  since before Phase 51 — md5s in the note —
+  so the Phase 49 parity result stands;
+  g++ smoke re-run fresh, 49/49 ALL PASS;
+  the WASM export list re-diffed exact).
+- **The bundle, stated plainly:** no clean
+  split remains — cc0Data and posterData are
+  already lazy chunks and what is left in the
+  initial load is the engine itself. The
+  run's creep is +11.3 kB gzip over v3.0
+  (+1.8%) across eight feature phases,
+  itemised phase by phase in the BLUEPRINT
+  note. The Low preset's ceilings (DPR 1.0,
+  density caps) still bind, and no new
+  system raises a spawn count for Low to
+  shed.
+- **Verification:** build PASS ≈652.5 kB
+  gzip initial (the index chunk is
+  byte-identical to Phase 58's — this round
+  changed no game code); placement audit
+  ALL PLACEMENTS CLEAR; pytest 48/48.
+  Playability remains the user's verdict —
+  the consolidated 3-day-build smoke list
+  is in the Phase 59 report.

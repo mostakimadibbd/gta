@@ -16,6 +16,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { G, toast, bark, addCrime } from "../game/store";
 import { isBind } from "../game/keybinds";
+import { isInteractiveTarget } from "../keyboard";
 import { groundYAt, isWaterAt, isBlocked, routePoints, nearestIntersection } from "../world";
 import { buildHumanoid, animateHumanoid, type HumanoidRig } from "../humanoid";
 import { fallbackPhysics } from "../physics/GamePhysics";
@@ -181,9 +182,13 @@ export default function Phase9() {
   // barber/tattoo tap-vs-hold E (mirrors the Phase 8 shop pattern)
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      // Phase 52: typing in an input is never a verb.
+      if (isInteractiveTarget(e.target)) return;
       if (isBind(e, "interact") && !e.repeat) { eDownAt.current = performance.now() / 1000; eHeld.current = true; }
     };
     const up = (e: KeyboardEvent) => {
+      // Phase 52: an input keyup disarms only — never tap-browses.
+      if (isInteractiveTarget(e.target)) { eDownAt.current = -1; eHeld.current = false; return; }
       if (isBind(e, "interact")) {
         if (eHeld.current && eDownAt.current > 0 && performance.now() / 1000 - eDownAt.current < 0.35) {
           if (atBarber.current) { lookIdx.current = (lookIdx.current + 1) % HAIR_LOOKS.length; sfx.click(); }

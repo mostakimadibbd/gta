@@ -7,13 +7,16 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
-import { G, addCrime, toast, syncWeaponMirrors, type WeaponKind } from "../game/store";
+import { G, addCrime, bark, toast, syncWeaponMirrors, type WeaponKind } from "../game/store";
+import { stampIncident } from "../game/incident"; // Phase 55: the city's reaction record (reactions only — crime stays addCrime's)
 import { MANSION, GUN_STORE, isBlocked } from "../world";
 import { glowTexture } from "../textures";
 import { sfx } from "../game/audio";
 import { isInteractiveTarget } from "../keyboard";
 import { WMOD, BOTTLE, syncBottles } from "../game/phase9";
 import { tryBreakDestructibleAt } from "../game/destruct";
+import { MELEE, requestDodge } from "../game/melee";
+import { touchButtons } from "../game/touch";
 
 interface WeaponSpec {
   cd: number; range: number; perp: number; spreadRad: number;
@@ -75,6 +78,20 @@ export default function Combat({ enabled }: { enabled: boolean }) {
   const atkCd = useRef(0);
   const held = useRef({ mouse: false, j: false });
   const fireRef = useRef<() => void>(() => {});
+  // Phase 53: melee combo state (chain step + the window it stays
+  // open), the heavy-charge press clock, the automatics' spread
+  // bloom, and a ref so the frame loop can throw the charged heavy.
+  const combo = useRef({ step: 0, until: -9 });
+  const pressT = useRef(-1);
+  const charged = useRef(false);
+  const bloom = useRef(0);
+  // Phase 54 audit fix: bloom is SUSTAINED-FIRE state for the weapon
+  // in hand — it used to survive a weapon switch, so a maxed SMG
+  // bloom (×3.4 cone) silently widened the first shots of whatever
+  // you Q-cycled to (a pistol's first round at ×2.2). The frame loop
+  // watches the selection and zeroes bloom the frame it changes.
+  const bloomSel = useRef(G.weaponSel);
+  const strikeRef = useRef<(move: "light" | "finisher" | "heavy", weapon: "fist" | "bat", step: number) => void>(() => {});
   // Phase 9: free-aim reads the live camera; suppressed shots skip the
   // muzzle-flash FX (the flag tracks the most recent shot only)
   const camera = useThree((s) => s.camera);
@@ -115,79 +132,142 @@ export default function Combat({ enabled }: { enabled: boolean }) {
       return hit;
     };
 
-    // ---- Phase 8: the baseball bat — 5th Q slot. Wider, slower arc
-    // than a fist, real knockback (the ped is SHOVED, with a fall), a
-    // heavier dent on cars, no ammo ever. Crime class is assault, but
-    // the swing is loud: witnesses react as if it were one class worse
-    // (the store's memory hook already weights assault heavily). ----
-    const swingBat = () => {
+    // ---- Phase 53: MELEE — the fist and the bat run ONE loop now
+    // (game/melee.ts holds every number). A press throws a LIGHT
+    // attack on the press edge; consecutive presses inside the
+    // combo window chain jab → hook → FINISHER (escalating damage,
+    // knockback and pose — G.punchKind tells Player which swing to
+    // pose). A press HELD ≥ 0.30 s charges a HEAVY that fires on
+    // release (the light still came out on the press — the hold
+    // commits to the haymaker, it doesn't replace the jab).
+    // Landed hits accumulate on the ped's melee ledger against its
+    // toughness (civilians 10, brawlers 22): below the threshold
+    // the ped STAGGERS (reeling, wind-up interrupted); at it, the
+    // ped goes DOWN for the durations the punch/bat always used.
+    // Every connect feeds the hitmarker (App) — a plain tick for a
+    // stagger, the amber marker + pedDown() thump for a knockdown.
+    // Crime is the same addCrime("assault") as ever. ----
+    const provoke = (hitIdx: number, gt: number) => {
+      // A struck brawler may stand and fight (game/melee.ts odds);
+      // a brawler who watches a mate dropped at arm's length may
+      // join. Civilians always run — that's the fleeUntil the
+      // caller sets when nobody brawls.
+      const fighting = () => G.peds.reduce((n, p) => n + ((p.brawlUntil ?? 0) > gt ? 1 : 0), 0);
+      const startBrawl = (p: (typeof G.peds)[number], delay: number) => {
+        const was = (p.brawlUntil ?? 0) > gt;
+        p.brawlUntil = gt + MELEE.brawlDurationS; p.fleeUntil = 0; p.nextSwingAt = gt + delay;
+        // Phase 56 audit fix: a brawler recruited while SURRENDERING
+        // (hands up to the player's bat — the drawn-weapon reaction
+        // doesn't exclude future brawlers, and the witness join here
+        // didn't either) kept handsUpUntil running into the fight:
+        // the movement brain already refuses to freeze a brawler,
+        // but the surrender only truly ends when the hands drop.
+        // Joining a fight IS dropping them.
+        p.handsUpUntil = 0;
+        // Phase 55: a fight STARTING is an incident — bystanders
+        // gawk (GameSystems consumes the stamp). A brawl already
+        // live doesn't restamp: one scene, one crowd.
+        if (!was) stampIncident("brawl", p.x, p.z);
+        if (!was && Math.random() < 0.6) bark("Local", Math.random() < 0.5 ? "Wrong local to swing on, friend." : "You want a fight? You got one.");
+      };
+      const hit = G.peds[hitIdx];
+      if (hit.brawler && fighting() < MELEE.brawlMaxConcurrent && Math.random() < MELEE.brawlChanceStruck) startBrawl(hit, 0.5);
+      G.peds.forEach((w, wi) => {
+        if (wi === hitIdx || !w.brawler || !w.active || gt < w.downUntil || (w.brawlUntil ?? 0) > gt) return;
+        if ((w.x - hit.x) ** 2 + (w.z - hit.z) ** 2 > 5 ** 2) return;
+        if (fighting() < MELEE.brawlMaxConcurrent && Math.random() < MELEE.brawlChanceWitness) startBrawl(w, 0.8);
+      });
+    };
+
+    const meleeStrike = (move: "light" | "finisher" | "heavy", weapon: "fist" | "bat", step: number) => {
       const t = performance.now() / 1000;
-      if (t < atkCd.current) return;
-      atkCd.current = t + 0.55;
-      G.punchT = t; // Player pose reads this — bat branch there
-      sfx.batSwing();
+      const gt = G.timeS;
+      const spec = MELEE[move];
+      atkCd.current = t + spec.cd * (weapon === "bat" ? 1.7 : 1);
+      G.punchT = t;
+      G.punchKind = weapon === "bat" ? (move === "heavy" ? "batHeavy" : "bat")
+        : move === "heavy" ? "heavy" : move === "finisher" ? "finisher" : step === 1 ? "light2" : "light1";
+      G.punchWin = weapon === "bat" ? 0.5 : move === "heavy" ? 0.55 : move === "finisher" ? 0.36 : 0.3;
+      if (weapon === "bat" || move === "heavy") sfx.batSwing(); else sfx.punch();
       const { x: fx, z: fz } = facing();
       const px = G.playerPos.x, pz = G.playerPos.z;
       const strong = G.skills.strength >= 50;
-      const pi = knockPed(px, pz, fx, fz, 2.6, 1.5);
+      const range = spec.range + (weapon === "bat" ? 0.55 : 0);
+      const perp = spec.perp + (weapon === "bat" ? 0.55 : 0);
+      const pi = knockPed(px, pz, fx, fz, range, perp);
       if (pi >= 0) {
         const ped = G.peds[pi];
-        ped.downUntil = G.timeS + (strong ? 7 : 6); ped.fleeUntil = G.timeS + 12; ped.flinchUntil = G.timeS + 0.4;
-        // knockback: shove the ped along the swing, if the landing is free
-        const nx = ped.x + fx * 1.6, nz = ped.z + fz * 1.6;
-        ped.x = nx; ped.z = nz;
-        // Phase 14: the shove's momentum seeds the verlet ragdoll
-        ped.kvx = fx * 5; ped.kvz = fz * 5;
+        const dmg = (weapon === "bat" ? MELEE.bat[move] : spec.dmg) + (strong ? MELEE.strengthBonusDmg : 0);
+        const live = gt - (ped.meleeHitAt ?? -99) < MELEE.ledgerWindowS;
+        ped.meleeDmg = (live ? (ped.meleeDmg ?? 0) : 0) + dmg;
+        ped.meleeHitAt = gt;
         addCrime("assault");
-        sfx.batHit();
-        if (G.settings.shake) G.shakeAmp = Math.min(0.4, G.shakeAmp + 0.08);
+        const tough = ped.brawler ? MELEE.toughness.brawler : MELEE.toughness.civilian;
+        if (ped.meleeDmg >= tough) {
+          // DOWN — the durations the punch/bat have always used
+          let downS = weapon === "bat"
+            ? (strong ? MELEE.downS.batStrong : MELEE.downS.bat)
+            : (strong ? MELEE.downS.fistStrong : MELEE.downS.fist);
+          if (weapon === "fist" && move === "finisher") downS += MELEE.downS.finisherBonus;
+          if (weapon === "fist" && move === "heavy") downS += MELEE.downS.heavyBonus;
+          ped.downUntil = gt + downS; ped.fleeUntil = gt + downS + 8; ped.flinchUntil = gt + 0.4;
+          ped.staggerUntil = 0; ped.brawlUntil = 0; ped.swingHitAt = 0; ped.meleeDmg = 0;
+          // knockback seeds the verlet ragdoll (Phase 14 channel)
+          const kv = spec.knock + (weapon === "bat" ? 3.4 : 0);
+          ped.kvx = fx * kv; ped.kvz = fz * kv;
+          if (weapon === "bat") { // the old bat's instant shove, kept
+            const nx = ped.x + fx * 1.6, nz = ped.z + fz * 1.6;
+            if (!isBlocked(nx, nz, 0.4)) { ped.x = nx; ped.z = nz; }
+          }
+          G.hitmarkT = t; G.hitmarkDown = true;
+          sfx.pedDown(); if (weapon === "bat") sfx.batHit(); else sfx.thud();
+          if (G.settings.shake) G.shakeAmp = Math.min(0.4, G.shakeAmp + (move === "heavy" ? 0.1 : 0.06));
+        } else {
+          // STAGGER — reeling, and a brawler's wound-up swing dies
+          ped.staggerUntil = gt + spec.staggerS; ped.flinchUntil = gt + 0.3;
+          ped.kvx = fx * spec.knock * 0.45; ped.kvz = fz * spec.knock * 0.45;
+          if (ped.swingHitAt) ped.swingHitAt = 0;
+          G.hitmarkT = t; G.hitmarkDown = false;
+          sfx.hitmark(); if (weapon === "bat") sfx.batHit(); else sfx.thud();
+          if (!ped.brawler || (ped.brawlUntil ?? 0) <= gt) ped.fleeUntil = gt + 10; // civilians (and brawlers who'll run) run
+          provoke(pi, gt);
+          if ((ped.brawlUntil ?? 0) > gt) ped.fleeUntil = 0; // it chose to fight — no flee under it
+        }
         return;
       }
-      // Phase 14: the bat takes destructible props apart too — the
-      // same shared break path as a car ram (debris + day persistence)
-      if (tryBreakDestructibleAt(px + fx * 1.8, pz + fz * 1.8, 1.5, fx, fz, 3)) {
+      // no ped: the bat still takes props apart (Phase 14 path)
+      if (weapon === "bat" && tryBreakDestructibleAt(px + fx * 1.8, pz + fz * 1.8, 1.5, fx, fz, 3)) {
         addCrime("hit");
         sfx.batHit();
         return;
       }
-      let bd = 2.8 ** 2; let bc = -1;
+      // …and both still dent the nearest car
+      const carR = weapon === "bat" ? 2.8 : 2.1;
+      let bd = carR ** 2; let bc = -1;
       G.cars.forEach((c, i) => { const d = (c.state.x - px) ** 2 + (c.state.z - pz) ** 2; if (d < bd) { bd = d; bc = i; } });
       if (bc >= 0) {
-        G.cars[bc].damage = Math.min(100, G.cars[bc].damage + 9);
+        G.cars[bc].damage = Math.min(100, G.cars[bc].damage + (weapon === "bat" ? (move === "heavy" ? 14 : 9) : (move === "heavy" ? 8 : 4)));
         G.shotFx = { t, mx: px + fx * 0.7, mz: pz + fz * 0.7, hx: G.cars[bc].state.x, hz: G.cars[bc].state.z, hit: true };
         addCrime("hit");
-        sfx.batHit();
+        if (weapon === "bat") sfx.batHit(); else sfx.thud();
       }
     };
+    strikeRef.current = meleeStrike;
 
-    const punch = () => {
+    /** One attack PRESS (edge): throws the chain's next light and
+     * starts the heavy-charge clock the frame loop watches. */
+    const meleePress = (weapon: "fist" | "bat") => {
       const t = performance.now() / 1000;
       if (t < atkCd.current) return;
-      atkCd.current = t + 0.34;
-      G.punchT = t;
-      sfx.punch();
-      const { x: fx, z: fz } = facing();
-      const px = G.playerPos.x, pz = G.playerPos.z;
-      const pi = knockPed(px, pz, fx, fz, 1.9, 0.85);
-      if (pi >= 0) {
-        const ped = G.peds[pi];
-        // Phase 8: Strength ≥ 50 (gym) — fists put peds down longer
-        ped.downUntil = G.timeS + (G.skills.strength >= 50 ? 5.5 : 4); ped.fleeUntil = G.timeS + 10; ped.flinchUntil = G.timeS + 0.35;
-        ped.kvx = fx * 2.5; ped.kvz = fz * 2.5; // Phase 14: ragdoll seed momentum
-        addCrime("assault");
-        sfx.thud();
-        return;
-      }
-      // dent the nearest vehicle instead
-      let bd = 2.1 ** 2; let bc = -1;
-      G.cars.forEach((c, i) => { const d = (c.state.x - px) ** 2 + (c.state.z - pz) ** 2; if (d < bd) { bd = d; bc = i; } });
-      if (bc >= 0) {
-        G.cars[bc].damage = Math.min(100, G.cars[bc].damage + 4);
-        G.shotFx = { t, mx: px + fx * 0.6, mz: pz + fz * 0.6, hx: G.cars[bc].state.x, hz: G.cars[bc].state.z, hit: true };
-        addCrime("hit");
-        sfx.thud();
-      }
+      if (t > combo.current.until) combo.current.step = 0;
+      const step = combo.current.step;
+      meleeStrike(step === 2 ? "finisher" : "light", weapon, step);
+      combo.current.step = (step + 1) % 3;
+      combo.current.until = t + 0.95;
+      pressT.current = t; charged.current = false;
     };
+    const swingBat = () => meleePress("bat");
+    const punch = () => meleePress("fist");
 
     // ---- Phase 9: thrown bottles — the 6th Q slot. A lobbed arc
     // (gravity integrated in Phase9's renderer); the impact rules live
@@ -226,6 +306,18 @@ export default function Combat({ enabled }: { enabled: boolean }) {
       suppressedFx.current = suppressed;
       // recoil: camera micro-shake through the shared shake channel
       if (G.settings.shake) G.shakeAmp = Math.min(0.5, G.shakeAmp + spec.recoil);
+      // Phase 53: real RECOIL — a per-shot camera kick in radians
+      // (App's CameraRig consumes G.recoilKick and springs it back
+      // to zero; automatics kick less per shot but far oftener, so
+      // a long burst climbs until you ease off), and SPREAD BLOOM:
+      // sustained automatic fire widens the resolution cone below,
+      // recovering over ~half a second of not firing. Both live in
+      // the existing numbers — no new accuracy system, and the
+      // Phase 44 reduced-flash sites below are untouched.
+      const auto = sel === "smg" || sel === "carbine";
+      G.recoilKick += spec.recoil * (auto ? 0.5 : 0.35);
+      bloom.current = Math.min(1, bloom.current + (auto ? 0.16 : 0.08));
+      const bloomMul = 1 + bloom.current * (auto ? 2.4 : 1.2);
       let base = facing();
       // Phase 9 free-aim: while aiming, shots travel the camera ray
       // (projected to the ground plane) instead of the character facing
@@ -287,7 +379,7 @@ export default function Combat({ enabled }: { enabled: boolean }) {
       let anyHit = false;
       let fxHit: { x: number; z: number } | null = null;
       for (let p = 0; p < spec.pellets; p++) {
-        const ang = Math.atan2(base.x, base.z) + (spec.spreadRad > 0 ? (Math.random() - 0.5) * 2 * spec.spreadRad * skillMul : 0);
+        const ang = Math.atan2(base.x, base.z) + (spec.spreadRad > 0 ? (Math.random() - 0.5) * 2 * spec.spreadRad * skillMul * bloomMul : 0);
         const fx = Math.sin(ang), fz = Math.cos(ang);
         const perp = spec.perp * skillMul;
         const pi = knockPed(px, pz, fx, fz, spec.range, perp);
@@ -298,7 +390,14 @@ export default function Combat({ enabled }: { enabled: boolean }) {
           const ped = G.peds[pi];
           ped.downUntil = G.timeS + spec.pedDown; ped.fleeUntil = G.timeS + 11; ped.flinchUntil = G.timeS + 0.4;
           ped.kvx = fx * 3.5; ped.kvz = fz * 3.5; // Phase 14: ragdoll seed momentum
+          ped.meleeDmg = 0; ped.brawlUntil = 0; ped.swingHitAt = 0; // Phase 53: a shot ends any brawl/ledger on this ped
           fxHit = { x: ped.x, z: ped.z }; anyHit = true;
+          // Phase 53: hitmarker — a gun connect always downs, so it
+          // takes the amber (down) marker; the SOUND stays the plain
+          // tick (the pedDown thump is the melee knockdown's voice,
+          // so a drop you caused with your hands sounds different
+          // from one you shot — see meleeStrike).
+          G.hitmarkT = t; G.hitmarkDown = true; sfx.hitmark();
         } else if (carHit) {
           let bd = 3 ** 2;
           for (const c of G.cars) { const d = (c.state.x - carHit.x) ** 2 + (c.state.z - carHit.z) ** 2; if (d < bd) { bd = d; c.damage = Math.min(100, c.damage + spec.carDmg); } }
@@ -346,10 +445,22 @@ export default function Combat({ enabled }: { enabled: boolean }) {
       G.shotFx = { t, mx, mz, hx: fxHit ? fxHit.x : px + base.x * 30, hz: fxHit ? fxHit.z : pz + base.z * 30, hit: anyHit };
       // Phase 9: a suppressed shot is only as known as its witnesses
       addCrime("shoot", suppressed);
+      // Phase 55: the shot is also an INCIDENT — traffic within
+      // earshot panics on the fleeing channel (GameSystems). Peds
+      // already break above (suppression-lite); this stamp adds no
+      // crime of its own, it only lets the street react.
+      stampIncident("shot", px, pz, suppressed);
     };
     fireRef.current = fire;
 
     const onMouse = (e: MouseEvent) => {
+      // Phase 53: middle-click is a dodge too (K / pad R3 / the
+      // touch DODGE button are the others — one requestDodge()
+      // funnel, Player owns the motion).
+      if (e.button === 1) {
+        if ((e.target as HTMLElement | null)?.tagName === "CANVAS") { e.preventDefault(); requestDodge(); }
+        return;
+      }
       if (e.button !== 0) return;
       if ((e.target as HTMLElement | null)?.tagName !== "CANVAS") return; // canvas only — HUD clicks are safe
       held.current.mouse = true;
@@ -376,12 +487,43 @@ export default function Combat({ enabled }: { enabled: boolean }) {
     };
   }, []);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     const t = performance.now() / 1000;
     // SMG full-auto: keep firing while the trigger is held (A6).
     // Phase 33: the carbine is an automatic too — same held fire.
     if ((held.current.mouse || held.current.j) && (G.weaponSel === "smg" || G.weaponSel === "carbine") && enabledRef.current
       && !G.driving && !G.dialogueActive && !G.status && !G.interior) fireRef.current();
+    // ---- Phase 53: spread bloom recovers while you're not firing
+    // Phase 54: …and resets outright on a weapon switch (see the
+    // bloomSel ref) — bloom belongs to the gun that earned it.
+    if (G.weaponSel !== bloomSel.current) { bloomSel.current = G.weaponSel; bloom.current = 0; }
+    bloom.current *= Math.exp(-2.2 * Math.min(delta, 0.05));
+    // ---- Phase 53: BLOCK state — guard held with a melee weapon
+    // out: the aim button (mouse RMB / pad LT, both already folded
+    // into G.aiming) or the touch BLOCK button. Maintained here so
+    // Player (speed + pose) and GameSystems (damage intake) read
+    // one flag. With a gun out, aiming stays aiming — no block.
+    const meleeOut = G.weaponSel === "fist" || (G.weaponSel === "bat" && G.weaponOwned.bat);
+    G.blocking = meleeOut && (G.aiming || touchButtons.block) && enabledRef.current
+      && !G.driving && !G.dialogueActive && !G.status && !G.interior;
+    // ---- Phase 53: the charged HEAVY — a melee press still held
+    // at 0.30 s is wound up (Player poses the raise off
+    // G.meleeCharging); releasing throws it. Switching weapons,
+    // entering a car or a status screen mid-charge cancels it.
+    const canFight = enabledRef.current && !G.driving && !G.dialogueActive && !G.status && !G.interior;
+    if (pressT.current > 0) {
+      const heldNow = held.current.mouse || held.current.j;
+      if (heldNow && meleeOut && canFight && !charged.current && t - pressT.current >= 0.3) {
+        charged.current = true; G.meleeCharging = true;
+      }
+      if (!heldNow) {
+        if (charged.current && meleeOut && canFight) {
+          strikeRef.current("heavy", G.weaponSel === "bat" ? "bat" : "fist", 0);
+          combo.current.step = 0; combo.current.until = t + 0.95;
+        }
+        pressT.current = -1; charged.current = false; G.meleeCharging = false;
+      }
+    } else if (G.meleeCharging) G.meleeCharging = false;
     // weapon pickups: spin + bob; walking over one arms Rayan
     PICKUPS.forEach((pk, i) => {
       const g = pickupRefs.current[i]; if (!g) return;

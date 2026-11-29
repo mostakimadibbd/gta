@@ -1,6 +1,8 @@
 // Harborfall — Phase 43: THE SABLE POSTCARDS (photo challenges).
 //
 // Eight postcards The Wire's picture desk will buy, one of each.
+// (Phase 58: the desk opened a second list — five more, drawn from
+// the living-city systems of Phases 55–56; the set is thirteen.)
 // You shoot them in Photo Mode; when a shutter press satisfies a
 // postcard that isn't in the book yet, The Wire pays its fee, the
 // shot in your phone Gallery is stamped with the postcard's name,
@@ -29,6 +31,7 @@
 // record and the Sable Cup (game/slide.ts / game/cup.ts pattern).
 import { G } from "./store";
 import { POD, POD_MEMBERS } from "./wildlife";
+import { INCIDENT } from "./incident";
 import { BRIDGE } from "../world";
 import { pushPhoneMsg } from "./phone";
 import { pushNews } from "./feed";
@@ -147,6 +150,50 @@ export const POSTCARD_DEFS: PostcardDef[] = [
     anchor: DOME_POS,
     test: (cam) => within(cam, DOME_POS.x, DOME_POS.z, 55) && facingToward(cam, DOME_POS.x, DOME_POS.z, 0.5),
   },
+  // ---- Phase 58: THE SECOND DESK — five more, drawn from the
+  // living-city systems of Phases 55–56. Same honesty as the first
+  // eight: every test reads live game state at the shutter press
+  // (a traffic car's yield window, a bystander's gawker mode, a
+  // pedestrian's surrender timer, a patrol unit's PIT timestamps,
+  // the incident record) — never the picture. All five are
+  // anchorless: their subjects happen where they happen, so the
+  // Photo Mode hint surfaces them only once every anchored
+  // postcard is sold, exactly like Air Support. ----
+  {
+    id: "the-yield", name: "The Yield", fee: 125, color: "#7a4a21",
+    hint: "Catch a driver pulling over for the law — wanted stars up, a patrol closing behind traffic",
+    check: "A traffic car is inside its police-yield window (it only yields while you are wanted and a patrol is closing from behind it) and within 30u of the camera at the shutter press.",
+    anchor: null,
+    test: (cam) => G.traffic.some((c) => (c.yieldT ?? 0) > G.timeS && within(cam, c.x, c.z, 30)),
+  },
+  {
+    id: "the-gawkers", name: "Everyone's a Cameraman", fee: 110, color: "#4a6741",
+    hint: "Shoot the crowd filming an incident — stand near a fresh crash or a street brawl",
+    check: "At least two bystanders are in gawker mode (stopped, facing the incident, some filming on their phones) within 25u of the camera at the shutter press.",
+    anchor: null,
+    test: (cam) => G.peds.reduce((n, p) => n + (p.mode === "watch" && within(cam, p.x, p.z, 25) ? 1 : 0), 0) >= 2,
+  },
+  {
+    id: "hands-up", name: "Hands Where I Can See Them", fee: 120, color: "#6e3b3b",
+    hint: "A pedestrian surrendering to a drawn weapon — gun out, close in, then take the shot",
+    check: "A pedestrian is inside their hands-up window (a drawn gun or bat within a few paces keeps it refreshed) and within 22u of the camera at the shutter press.",
+    anchor: null,
+    test: (cam) => G.peds.some((p) => (p.handsUpUntil ?? 0) > G.timeS && within(cam, p.x, p.z, 22)),
+  },
+  {
+    id: "the-nudge", name: "The Nudge", fee: 150, color: "#31435c",
+    hint: "Catch a PIT manoeuvre at 4★ or more — the moment a patrol lunges at a rear quarter",
+    check: "Your wanted level is 4★+ and a patrol unit's PIT lunge is live or ended within the last 5 seconds, within 50u of the camera at the shutter press. The check is the unit's manoeuvre timestamps — frame the shove because it's the better picture.",
+    anchor: null,
+    test: (cam) => G.wanted >= 4 && G.cops.some((c) => c.active && (c.pitUntil ?? 0) > G.timeS - 5 && within(cam, c.x, c.z, 50)),
+  },
+  {
+    id: "aftermath", name: "Aftermath", fee: 100, color: "#5c5340",
+    hint: "Shoot a fresh crash scene — within seconds of the impact",
+    check: "The incident record's last stamp is a crash no more than 10 seconds old, and the camera is within 35u of where it happened.",
+    anchor: null,
+    test: (cam) => INCIDENT.kind === "crash" && G.timeS - INCIDENT.at <= 10 && within(cam, INCIDENT.x, INCIDENT.z, 35),
+  },
 ];
 
 // ---- state + persistence ----------------------------------------
@@ -194,8 +241,8 @@ export function completePostcard(def: PostcardDef): { setComplete: boolean } {
   if (left > 0) {
     pushPhoneMsg("The Wire — Picture Desk", `Bought your shot: “${def.name}.” $${def.fee} wired to you. ${left} postcard${left === 1 ? "" : "s"} still open — the list's in your Gallery app.`);
   } else {
-    pushPhoneMsg("The Wire — Picture Desk", `Bought your shot: “${def.name}” — $${def.fee}, and that's the FULL SET. The framed prints are up on your Postcard Wall at the Northgate Loft. Port Sable, all eight of her.`);
-    pushNews("THE SABLE POSTCARDS: A FULL SET", "The Wire's picture desk has bought the last of the eight Sable Postcards. Bridge at golden hour, the pod mid-breach, the sign after dark, a storm over the harbour — the whole town, shot by one pair of eyes. The framed set hangs at the Northgate Loft.");
+    pushPhoneMsg("The Wire — Picture Desk", `Bought your shot: “${def.name}” — $${def.fee}, and that's the FULL SET. The framed prints are up on your Postcard Wall at the Northgate Loft. Port Sable, all thirteen of her.`);
+    pushNews("THE SABLE POSTCARDS: A FULL SET", "The Wire's picture desk has bought the last of the thirteen Sable Postcards. Bridge at golden hour, the pod mid-breach, the sign after dark, a storm over the harbour — and the new five: a driver yielding to the law, a crowd filming the wreck, a surrender, a PIT at full heat, the aftermath. The whole town, shot by one pair of eyes. The framed set hangs at the Northgate Loft.");
   }
   return { setComplete: left === 0 };
 }

@@ -124,6 +124,7 @@ export function startNewGamePlus(): number {
   // Phase 23: the fare's personality is fare state too — a new run
   // must not inherit a Hurried ghost or a half-told Chatty story.
   J.taxiType = ""; J.taxiBarks = 0; J.taxiBarkAt = 0; J.taxiDmgBarked = false;
+  J.taxiStreak = 0; // Phase 58: the live clean-cab streak is session state; the BEST (jobStats) is a career record and survives, like the Cup/Slide records
   J.delPhase = "idle"; J.delLeg = 0; J.delPoint = null;
   // Phase 41: a supply-snag errand in progress is stood down too.
   // The event RECORDS stay: they're keyed to ECO.daySerial, which

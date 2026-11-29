@@ -8,7 +8,7 @@ import { gates, type QualityTier } from "../game/quality";
 import { perf, SIM_STEP, SIM_MAX_SUBSTEPS, trafficDensityShare, pedDensityFactor, viewStreamScale, trafficReserveAlwaysOut } from "../game/perf";
 import { pushPhoneMsg } from "../game/phone";
 import { pushNews } from "../game/feed";
-import { ROAD_COORDS, CORAL_ROAD_X, CORAL_ROAD_Z, NORTH_ROAD_X, NORTH_ROAD_Z, BUS_STOPS, REGISTERS, PAWN_SHOP, DEALERSHIP, VENDOR, districtAt, isBlocked, inNorth, onIsland, MANSION_DRIVE, groundYAt, CAR_MODELS, buildings, props as WORLD_PROPS } from "../world";
+import { ROAD_COORDS, CORAL_ROAD_X, CORAL_ROAD_Z, NORTH_ROAD_X, NORTH_ROAD_Z, BUS_STOPS, REGISTERS, PAWN_SHOP, DEALERSHIP, VENDOR, districtAt, isBlocked, inNorth, onIsland, MANSION_DRIVE, groundYAt, CAR_MODELS, buildings, surfaceKindAt, isWaterAt, props as WORLD_PROPS } from "../world";
 import { lightAllows } from "../game/lights";
 import { depenetrateCar, depenetrateNpc, guardRadius } from "../game/depenetrate"; // Phase 25: spawn guard + settled sweep
 import { ECO } from "../game/economy";
@@ -17,7 +17,7 @@ import { nudgeStock } from "../game/invest";
 import { glowTexture } from "../textures";
 import { fallbackPhysics, type PhysicsEngine } from "../physics/GamePhysics";
 import type { GameTheme } from "../themes";
-import { sfx } from "../game/audio";
+import { sfx, setSfxMuffle, setSirenProximity } from "../game/audio";
 import CarBody, { type CarKind } from "./CarBody";
 import { buildHumanoid, animateHumanoid, type HumanoidRig } from "../humanoid";
 import { seedRagdoll, stepRagdoll, poseRigFromRagdoll } from "../game/ragdoll";
@@ -25,8 +25,10 @@ import { tickDispatch, stepDispatchDrive } from "../game/dispatch";
 import { ESCORT, startEscort, stepEscort, cancelEscort } from "../game/escort";
 import { rhythmFactor } from "../game/rhythm";
 import { tickHeat, searchSeconds } from "../game/heat"; // Phase 29: evidence decay tick + longer searches
+import { MELEE } from "../game/melee"; // Phase 53: the brawler swing reads the same melee table Combat uses
 import { deliverSovereign, armExposeSeries, EXPOSE_EDITIONS } from "../game/crown"; // Phase 48: the Crown's consequences
 import { HORN } from "../game/horn";
+import { INCIDENT, stampIncident } from "../game/incident"; // Phase 55: world-life reactions to shots / crashes / brawls
 
 // Phase 13: seasonal sun-warp scratch (written by seasonSun each frame)
 const _sunWarp: SunWarp = { elev: 0, ang: 0 };
@@ -222,7 +224,7 @@ function initWorld() {
       G.peds.push({
         x: px0, z: pz0,
         heading: headingFor(axis, dir), speed: 0, axis, dir, side, color: PED_COLORS[i % PED_COLORS.length], fleeUntil: 0, swing: Math.random() * 6,
-        zone: districtAt(px0, pz0), active: true, downUntil: 0, area: "main",
+        zone: districtAt(px0, pz0), active: true, downUntil: 0, area: "main", brawler: i % 5 === 2, // Phase 53: every fifth local is a brawler (the bearded subset of the outfit table)
         destX: d0.x, destZ: d0.z, mode: "walk", waitUntil: 0, hasDog: i === 3, flinchUntil: 0,
       });
     }
@@ -235,7 +237,7 @@ function initWorld() {
       G.peds.push({
         x: px0, z: pz0,
         heading: headingFor(axis, dir), speed: 0, axis, dir, side, color: PED_COLORS[(i + 3) % PED_COLORS.length], fleeUntil: 0, swing: Math.random() * 6,
-        zone: "Coral Shores", active: true, downUntil: 0, area: "coral",
+        zone: "Coral Shores", active: true, downUntil: 0, area: "coral", brawler: i % 5 === 2, // Phase 53
         destX: d0.x, destZ: d0.z, mode: "walk", waitUntil: 0, flinchUntil: 0,
       });
     }
@@ -247,7 +249,7 @@ function initWorld() {
       G.peds.push({
         x: px0, z: pz0,
         heading: i * 1.3, speed: 0, axis: "x", dir: 1, side: 7.6, color: PED_COLORS[(i + 5) % PED_COLORS.length], fleeUntil: 0, swing: Math.random() * 6,
-        zone: "Northgate", active: true, downUntil: 0, area: "north",
+        zone: "Northgate", active: true, downUntil: 0, area: "north", brawler: i % 5 === 2, // Phase 53
         destX: d0.x, destZ: d0.z, mode: "walk", waitUntil: 0, flinchUntil: 0,
       });
     }
@@ -318,6 +320,33 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
   const officerRig = useMemo(() => buildHumanoid({ top: "#1c2f4a", bottom: "#232c38", skin: "#c68863", hair: "#14100e", topStyle: "tee", gender: "m", hairStyle: "cap", cap: "#1c2f4a" }), []);
   const officerRef = useRef<THREE.Group>(null);
   const officerPhase = useRef(0);
+  // ---- Phase 56: the FOOT OFFICER — at 2★+, when a patrol car has
+  // pulled up near an on-foot player, one officer gets out and runs
+  // the pursuit on foot (the chase cars can't follow into alleys).
+  // A second dedicated patrol rig (the escort officer's twin),
+  // stepped in stepSim beside the bust block: he chases at 7.0 u/s
+  // (beats your walk, loses a straight-line sprint), holds a grab
+  // at arm's reach on the K9 pattern, and TACKLES a sprinting
+  // player — a lunge at the spot you occupied when he committed,
+  // so a sidestep or a Phase 53 dodge makes him whiff. All state
+  // lives on this ref's fields; timers are G.timeS game-times. ----
+  const footRig = useMemo(() => buildHumanoid({ top: "#1c2f4a", bottom: "#232c38", skin: "#8d5524", hair: "#20242a", topStyle: "tee", gender: "m", hairStyle: "cap", cap: "#1c2f4a" }), []);
+  const footRef = useRef<THREE.Group>(null);
+  const footPhase = useRef(0);
+  const footCop = useRef<{
+    active: boolean; copIdx: number; x: number; z: number; heading: number;
+    mode: "chase" | "lunge" | "recover"; modeT: number; lx: number; lz: number;
+    cdUntil: number; moving: boolean; barked: boolean;
+  }>({ active: false, copIdx: -1, x: 0, z: 0, heading: 0, mode: "chase", modeT: 0, lx: 0, lz: 0, cdUntil: 0, moving: false, barked: false });
+  // ---- Phase 57: sound-of-the-city state — the footstep stride
+  // accumulator + last position (speed is measured, not assumed),
+  // the harbour ambience cooldowns (game time), and the interior
+  // edge that drives audio.ts' sfx muffle. ----
+  const stepAcc = useRef(0);
+  const stepPrev = useRef<{ x: number; z: number } | null>(null);
+  const gullCd = useRef(24);
+  const shipCd = useRef(40);
+  const wasInterior = useRef(false);
   const phoneGlowRefs = useRef<Array<THREE.Sprite | null>>([]);
   const eventRigs = useMemo(() => [
     buildHumanoid({ top: "#8a5a2b", bottom: "#2b3440", skin: "#e0ac69", hair: "#20242a", topStyle: "tee", gender: "m", hairStyle: "flat" }),
@@ -403,6 +432,10 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
   // consumed + the 1.5 s reaction cooldown clock
   const hornSeq = useRef(0);
   const hornReactAt = useRef(-9);
+  // Phase 55: incident reactions (game/incident.ts) — last stamp
+  // consumed + the crowd-chatter cooldown clock
+  const incidentSeq = useRef(0);
+  const chatterCd = useRef(0);
   const frameNo = useRef(0);
   const crashCd = useRef(0);
   // Phase 12: fixed-step accumulator + sim tick (AI staggering slices)
@@ -569,6 +602,16 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
     // (streaming) until the player comes back within 140u.
     honkCd.current = Math.max(0, honkCd.current - dt);
     crashCd.current = Math.max(0, crashCd.current - dt);
+    // Phase 57: traffic horns are POSITIONAL now — a honk's volume
+    // is its driver's distance from the player, and beyond ~58u it
+    // isn't played at all (the call sites still run their
+    // cooldown, so nobody saves up a blast for when you arrive).
+    // Until now every honk in the active pool played at full
+    // volume wherever it happened.
+    const honkVol = (cx: number, cz: number) => {
+      const d = Math.hypot(cx - px, cz - pz);
+      return d >= 58 ? 0 : Math.max(0.1, Math.min(1, 1.12 - d / 58));
+    };
     const hourNow = (G.dayTime * 24 + 6) % 24;
     // Phase 22: CITY RHYTHM (game/rhythm.ts) is now the single
     // source for the rush peaks — it replaces this loop's old
@@ -616,6 +659,72 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         }
       }
     }
+    // ---- Phase 55: INCIDENT REACTIONS (game/incident.ts) — the
+    // city answers the last loud thing, consumed here once per
+    // stamp on the HORN pattern. Crime and heat are NOT touched:
+    // the shot / crash / brawl already flowed through addCrime at
+    // its source; everything below is cosmetic response, and no
+    // reaction below can earn the player a star (the Phase 22 horn
+    // rule, applied to louder things). Reactions only ever touch
+    // ACTIVE pool members — dormant traffic and density-culled
+    // peds are skipped, so the Phase 16 ceilings stand — and every
+    // state written is a timer on a pooled object: peds and cars
+    // are never despawned, so nothing here can leak. ----
+    if (INCIDENT.seq !== incidentSeq.current) {
+      incidentSeq.current = INCIDENT.seq;
+      const ix = INCIDENT.x, iz = INCIDENT.z;
+      if (INCIDENT.kind === "shot") {
+        // Traffic panics: drivers within earshot flee on the
+        // existing fleeing channel (cruise 13, signals ignored —
+        // but the decision below still hard-stops for the player's
+        // car and the collision resolver still resolves contact
+        // physically, so panic never drives through anyone), with
+        // a startle jink on the Phase 17 swerve channel. A
+        // suppressed shot is quieter: under half the radius.
+        // Peds are NOT handled here — Phase 33's suppression-lite
+        // already breaks them at the muzzle, in Combat.
+        const R = INCIDENT.quiet ? 8 : 17;
+        for (const car of G.traffic) {
+          if (car.dormant || car.dispatch || car.svc || car.busRoute || car.parked || car.damage >= 100) continue;
+          const dx = car.x - ix, dz = car.z - iz;
+          if (dx * dx + dz * dz > R * R) continue;
+          car.fleeing = Math.max(car.fleeing, 2.2 + Math.random() * 1.3);
+          const lat = car.axis === "x" ? dz : dx;
+          car.cargoSwerve = (lat >= 0 ? 1 : -1) * 0.8;
+        }
+      } else {
+        // A crash (or a street brawl): nearby drivers brake and
+        // rubberneck on the stopped channel; nearby peds GAWK —
+        // a few stop, turn to the scene, and some raise a phone
+        // and film it (the destination brain's new "watch" mode).
+        for (const car of G.traffic) {
+          if (car.dormant || car.dispatch || car.svc || car.busRoute || car.parked || car.damage >= 100) continue;
+          const dx = car.x - ix, dz = car.z - iz;
+          if (dx * dx + dz * dz < 12 ** 2) car.stopped = Math.max(car.stopped, 1.1);
+        }
+        let watchers = 0;
+        for (let gi = 0; gi < G.peds.length && watchers < 4; gi++) {
+          const ped = G.peds[gi];
+          if (!ped.active || t < ped.downUntil || t < ped.fleeUntil || (ped.brawlUntil ?? 0) > t) continue;
+          if (ped.mode === "sit" || ped.mode === "shelter") continue; // seated and sheltering peds keep their vignette
+          // Phase 56 audit fix: a ped already WATCHING an incident
+          // is not re-booked by the next one — the eligibility list
+          // never excluded "watch" itself, so a chain of crashes
+          // (each stamped on the resolver's 0.4 s gate) kept
+          // repointing the same few gawkers and extending their
+          // timers indefinitely. One incident, one crowd: a new
+          // stamp picks fresh watchers and the first crowd drifts
+          // off on its own clock.
+          if (ped.mode === "watch") continue;
+          const dx = ped.x - ix, dz = ped.z - iz;
+          if (dx * dx + dz * dz > 15 ** 2) continue;
+          if (gi % 3 !== 0) continue; // a couple of gawkers, never the whole crowd frozen
+          ped.mode = "watch"; ped.waitUntil = t + 4 + Math.random() * 4;
+          ped.watchX = ix; ped.watchZ = iz; ped.watchPhone = gi % 2 === 0;
+          watchers += 1;
+        }
+      }
+    }
     for (let ti = 0; ti < G.traffic.length; ti++) {
       const car = G.traffic[ti];
       const distP = Math.hypot(car.x - px, car.z - pz);
@@ -640,7 +749,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       // it died for the rest of the game-day instead of healing off-screen
       // (the wreck set is persisted day-scoped by Phase9; the tow job and
       // the diversion scan there keep traffic flowing around it)
-      if (car.damage >= 100) { car.speed = 0; car.hornPull = 0; car.hornSwerve = 0; continue; } // Phase 22: a wreck never keeps a horn offset
+      if (car.damage >= 100) { car.speed = 0; car.hornPull = 0; car.hornSwerve = 0; car.yieldT = 0; car.yieldSwerve = 0; continue; } // Phase 22: a wreck never keeps a horn offset (Phase 55: nor a yield)
       const prevSpeed = car.speed;
       // ---- the bus follows its waypoint route and dwells at stops ----
       if (car.busRoute) {
@@ -752,10 +861,30 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         wantStop = true;
         if (pSpeed < 1) {
           car.blockedT = (car.blockedT ?? 0) + dt;
-          if (car.blockedT > 3 && honkCd.current <= 0) { sfx.horn(); honkCd.current = 1.6; }
+          if (car.blockedT > 3 && honkCd.current <= 0) { const hv = honkVol(car.x, car.z); if (hv > 0) sfx.horn(hv); honkCd.current = 1.6; }
         } else car.blockedT = 0;
-        if (car.speed > 2 && honkCd.current <= 0 && Math.random() < 0.3) { sfx.horn(); honkCd.current = 2.5; }
+        if (car.speed > 2 && honkCd.current <= 0 && Math.random() < 0.3) { const hv = honkVol(car.x, car.z); if (hv > 0) sfx.horn(hv); honkCd.current = 2.5; }
       } else car.blockedT = 0;
+      // ---- Phase 55: POLICE YIELD — an active patrol car coming
+      // up BEHIND a traffic car (wanted live, lights running,
+      // closing at speed) makes the driver pull over: yieldT joins
+      // the hard-stop set below and yieldSwerve eases the car
+      // toward its kerb on the same visual-offset path as the horn
+      // pull-over (syncMeshes sums them) — the lane, route and the
+      // C++ decision are never touched. Exempt: service and
+      // dispatched units, a car already panicking (a fleeing
+      // driver does not pull over); the bus branch and the
+      // dispatch branch continue above and never reach this. ----
+      if (G.wanted > 0 && !car.svc && !car.dispatch && car.fleeing <= 0) {
+        for (const cop of G.cops) {
+          if (!cop.active || cop.speed < 3) continue;
+          const cdx = cop.x - car.x, cdz = cop.z - car.z;
+          const along = car.axis === "x" ? cdx * car.dir : cdz * car.dir; // cop behind = negative
+          const lat = car.axis === "x" ? Math.abs(cdz) : Math.abs(cdx);
+          if (along > -13 && along < 2.5 && lat < 5) { car.yieldT = t + 0.9; break; }
+        }
+      }
+      const yielding = (car.yieldT ?? 0) > t;
       const cruise = car.kind === "taxi" ? 10 : car.fleeing > 0 ? 13 : 8.5;
       // Harborfall Core decision: graded approach to red lines and
       // queues (light state 2 = red/amber stop line measured; queue
@@ -763,7 +892,8 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       // player's car in the lane overrides the graded target with 0.
       const decision = (physicsRef.current ?? fallbackPhysics).trafficDecision(
         car.speed, cruise, stopDist, stopDist === Number.POSITIVE_INFINITY ? 0 : 2, queueGap);
-      const hardStop = car.stopped > 0 || (aheadP && G.driving);
+      const hardStop = car.stopped > 0 || (aheadP && G.driving) || yielding; // Phase 55: a yielding car stops dead, brake lights on
+      if (yielding) wantStop = true;
       const target = hardStop ? 0 : decision.target;
       const braking = hardStop || decision.braking;
       car.speed += THREE.MathUtils.clamp(target - car.speed, (braking ? -16 : -8) * dt, 5 * dt);
@@ -800,6 +930,15 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         car.hornPull = Math.max(0, car.hornPull - dt);
         car.hornSwerve = (car.lane >= 0 ? 1 : -1) * Math.min(1, car.hornPull / 0.5);
         if (car.hornPull <= 0) car.hornSwerve = 0;
+      }
+      // ---- Phase 55: the yield's kerb offset eases toward the
+      // kerb side (the sign of its lane offset, like hornSwerve)
+      // while yieldT runs, and eases back to the lane centre after
+      // the patrol passes — a decaying visual offset only. ----
+      if ((car.yieldSwerve ?? 0) !== 0 || yielding) {
+        const yTgt = yielding ? (car.lane >= 0 ? 1 : -1) * 0.85 : 0;
+        car.yieldSwerve = (car.yieldSwerve ?? 0) + (yTgt - (car.yieldSwerve ?? 0)) * Math.min(1, dt * 3);
+        if (!yielding && Math.abs(car.yieldSwerve) < 0.02) car.yieldSwerve = 0;
       }
       // turn at intersections (road lists are per-city)
       const crossRoads = car.side === "coral" ? (car.axis === "x" ? CORAL_ROAD_X : CORAL_ROAD_Z)
@@ -906,6 +1045,10 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         }
         continue;
       }
+      // Phase 53: staggered by a melee hit — standing but reeling:
+      // no step, no brain, until it passes (the knock slide above
+      // still carries them; syncMeshes poses the reel).
+      if (t < (ped.staggerUntil ?? 0)) { ped.speed = 0; continue; }
       const threatD2 = (ped.x - px) ** 2 + (ped.z - pz) ** 2;
       // streaming: beyond 170u a ped holds position (mesh still poses
       // cheaply) — Phase 16: scaled by the view-distance lever
@@ -923,7 +1066,72 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       // Phase 8 memory: a ped you pickpocketed TODAY gives you a wide
       // berth — they back away whenever you close in, all game-day long
       const robbedShy = ped.memRobbedDay === ECO.daySerial && threatD2 < 8 ** 2;
-      const flee = (G.driving && pSpeed > 5 && threatD2 < 15 ** 2) || (G.wanted > 0 && threatD2 < 10 ** 2) || t < ped.fleeUntil || robbedShy;
+      // ---- Phase 55: DRAWN-WEAPON reaction — a gun in the
+      // player's hand (a raised bat at half the radius) is a
+      // threat peds answer by distance: close in, HANDS UP and
+      // freeze (handsUpUntil, posed in syncMeshes, movement
+      // overridden below); further out, they run. Aiming stretches
+      // both radii. Pure reaction — no crime is added here: being
+      // seen armed already flows through the witness path when an
+      // actual crime lands. A brawler mid-fight doesn't surrender
+      // (its block below owns it), and down/staggered peds were
+      // handled above. ----
+      const gunOut = !G.driving && !G.interior && (G.weaponSel === "pistol" || G.weaponSel === "smg" || G.weaponSel === "shotgun" || G.weaponSel === "carbine" || G.weaponSel === "bat");
+      let threatFlee = false;
+      if (gunOut && (ped.brawlUntil ?? 0) <= t) {
+        const batOnly = G.weaponSel === "bat";
+        const upR = (batOnly ? 3 : 5) * (G.aiming ? 1.4 : 1);
+        const runR = (batOnly ? 6.5 : 11) * (G.aiming ? 1.3 : 1);
+        if (threatD2 < upR * upR) ped.handsUpUntil = Math.max(ped.handsUpUntil ?? 0, t + 0.6);
+        else if (threatD2 < runR * runR) threatFlee = true;
+      }
+      const flee = (G.driving && pSpeed > 5 && threatD2 < 15 ** 2) || (G.wanted > 0 && threatD2 < 10 ** 2) || t < ped.fleeUntil || robbedShy || threatFlee;
+      // ---- Phase 53: BRAWL — a brawler who chose to fight (Combat's
+      // provoke set brawlUntil) closes on the player and swings from
+      // game/melee.ts' npcSwing row — its damage IS the light row's
+      // damage, one table for both directions of the fight. The
+      // swing is readable: it starts (swingAt, posed in syncMeshes),
+      // resolves windupS later, and connects only if the player is
+      // still inside resolveRange and not mid-dodge; BLOCK quarters
+      // it and eats stamina instead of health. A stagger cancels a
+      // pending resolve (Combat clears swingHitAt). The brawl ends
+      // on its clock, when the player drives off / steps inside, or
+      // when the gap passes 30u — then the ped runs, like peds do.
+      // Police are not in this system at all: no on-foot officer is
+      // a G.peds member, so the arrest contract stands untouched. ----
+      let brawlTx: number | null = null, brawlTz = 0, brawlSpeed = 0;
+      if ((ped.brawlUntil ?? 0) > t) {
+        if (G.driving || G.status || G.interior) { ped.brawlUntil = 0; ped.swingHitAt = 0; }
+        else {
+          const distP = Math.sqrt(threatD2);
+          if (distP > 30) { ped.brawlUntil = 0; ped.swingHitAt = 0; ped.fleeUntil = t + 6; }
+          else {
+            if ((ped.swingHitAt ?? 0) > 0 && t >= (ped.swingHitAt ?? 0)) {
+              ped.swingHitAt = 0;
+              if (distP <= MELEE.npcSwing.resolveRange) {
+                if (t < G.dodgeUntil) { /* dodged — a clean whiff, no contact at all */ }
+                else if (G.blocking) {
+                  G.stamina = Math.max(0, G.stamina - MELEE.blockStaminaCost);
+                  sfx.blockHit();
+                  if (G.settings.shake) G.shakeAmp = Math.min(0.4, G.shakeAmp + 0.03);
+                } else {
+                  G.health = Math.max(0, G.health - MELEE.npcSwing.dmg);
+                  G.hurtT = performance.now() / 1000;
+                  sfx.thud(); sfx.punch();
+                  if (G.settings.shake) G.shakeAmp = Math.min(0.5, G.shakeAmp + 0.07);
+                }
+              }
+            }
+            if (distP <= MELEE.npcSwing.range && (ped.swingHitAt ?? 0) <= 0 && t >= (ped.nextSwingAt ?? 0)) {
+              ped.swingAt = t;
+              ped.swingHitAt = t + MELEE.npcSwing.windupS;
+              ped.nextSwingAt = t + MELEE.npcSwing.windupS + MELEE.npcSwing.recoverS + Math.random() * 0.35;
+            }
+            if (distP > 1.8) { brawlTx = px; brawlTz = pz; brawlSpeed = 3.3; }
+            else { brawlTx = ped.x; brawlTz = ped.z; brawlSpeed = 0; }
+          }
+        }
+      }
       // ---- Phase 8 recognition: peds who SAW you offend (or live where
       // your reputation is high) place your face when you get close.
       // With the patrol nearby and heat on you, they POINT YOU OUT —
@@ -966,6 +1174,14 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       } else if (ped.mode === "phone") {
         if (t > (ped.waitUntil ?? 0)) { ped.mode = "walk"; const d = pickDest(ped.area); ped.destX = d.x; ped.destZ = d.z; }
         tx = ped.x; tz = ped.z; // standing still, head down at the screen
+      } else if (ped.mode === "watch") {
+        // Phase 55: gawking at an incident (set by the incident
+        // consumption above) — stand still until the timer runs
+        // out, then drift off to a fresh destination; the heading
+        // override below keeps the ped facing the scene, and a
+        // filming watcher is posed in syncMeshes
+        if (t > (ped.waitUntil ?? 0)) { ped.mode = "walk"; const d = pickDest(ped.area); ped.destX = d.x; ped.destZ = d.z; tx = ped.destX; tz = ped.destZ; }
+        else { tx = ped.x; tz = ped.z; }
       } else {
         // walking to a destination (or fleeing): night drifts club-ward
         if (ped.mode === "walk" && ped.destX !== undefined) {
@@ -985,7 +1201,18 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         tx = flee ? (ped.axis === "x" ? ped.x + ped.dir * 14 : ped.x) : (ped.destX ?? ped.x);
         tz = flee ? (ped.axis === "z" ? ped.z + ped.dir * 14 : ped.z) : (ped.destZ ?? ped.z);
       }
-      const walkBase = ped.mode === "shelter" ? 2.6 : raining ? 2.2 : 1.6; // rain = hurry
+      // Phase 53: a brawling ped's target is the player (or its own
+      // feet once in range — it stands and swings), at a fighter's
+      // pace, whatever the destination brain decided above.
+      if (brawlTx !== null) { tx = brawlTx; tz = brawlTz; }
+      // Phase 55: hands up means standing still, whatever the
+      // destination brain picked — the knock slide at the top of
+      // the loop still carries the ped, so a shove lands even
+      // mid-surrender; a brawler never reaches this (no surrender
+      // while its brawl runs, per the reaction block above)
+      const handsUp = t < (ped.handsUpUntil ?? 0) && (ped.brawlUntil ?? 0) <= t;
+      if (handsUp) { tx = ped.x; tz = ped.z; }
+      const walkBase = brawlTx !== null ? brawlSpeed : ped.mode === "shelter" ? 2.6 : raining ? 2.2 : 1.6; // rain = hurry
       // separation neighbours first (Phase 8): the Harborfall Core's
       // step_pedestrian_v2 folds steering + separation into ONE step,
       // replacing the old step-then-separate two-call pattern
@@ -1000,7 +1227,12 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       const arrived = ped.mode !== "phone" && Math.hypot(tx - ped.x, tz - ped.z) < arriveR;
       if (!isBlocked(next.x, next.z, 0.4)) { ped.x = next.x; ped.z = next.z; }
       ped.heading = ped.mode === "phone" || ped.mode === "sit" ? ped.heading : next.heading;
-      ped.speed = (ped.mode === "phone" || ped.mode === "sit" || arrived) ? 0 : next.speed;
+      if (brawlTx !== null) ped.heading = Math.atan2(px - ped.x, pz - ped.z); // Phase 53: a brawler always faces its fight
+      // Phase 55: a watcher faces the incident it is gawking at; a
+      // surrendering ped faces the threat it surrendered to
+      if (ped.mode === "watch" && ped.watchX !== undefined && ped.watchZ !== undefined) ped.heading = Math.atan2(ped.watchX - ped.x, ped.watchZ - ped.z);
+      if (handsUp) ped.heading = Math.atan2(px - ped.x, pz - ped.z);
+      ped.speed = (ped.mode === "phone" || ped.mode === "sit" || ped.mode === "watch" || handsUp || arrived) ? 0 : next.speed;
       // Phase 8 stride matching: phase rate ∝ actual speed (stride
       // length ≈ 1.08u per π of phase) so feet plant instead of skating
       ped.swing += sdt * ped.speed * 2.9;
@@ -1009,6 +1241,21 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       } else if (ped.area === "north") {
         if (ped.x < -114 || ped.x > 34 || ped.z < -292 || ped.z > -190) { const d = pickDest("north"); ped.destX = d.x; ped.destZ = d.z; ped.mode = "walk"; }
       } else if (Math.abs(ped.x) > 114 || Math.abs(ped.z) > 118) { ped.dir = (ped.dir * -1) as 1 | -1; }
+      // ---- Phase 55: NEAR-MISS jump-back — a fast car passing
+      // within a whisker (outside the hit band below, inside
+      // 3.4u) makes the ped hop back off the kerb line: a shove
+      // on the knock-velocity channel away from the car plus the
+      // flinch pose, on a per-ped cooldown so crawling traffic
+      // can't keep them bouncing. No contact, no crime — the hit
+      // block below owns contact, exactly as before. ----
+      if (G.driving && pSpeed > 6 && threatD2 > 2.3 ** 2 && threatD2 < 3.4 ** 2 && t > (ped.missCd ?? 0)) {
+        ped.missCd = t + 2.5;
+        const md = Math.sqrt(threatD2) || 1;
+        ped.kvx = (ped.kvx ?? 0) + ((ped.x - px) / md) * 3.0;
+        ped.kvz = (ped.kvz ?? 0) + ((ped.z - pz) / md) * 3.0;
+        ped.flinchUntil = Math.max(ped.flinchUntil ?? 0, t + 0.4);
+        if (Math.random() < 0.25) sfx.shout();
+      }
       // hit by player car
       if (G.driving && hitCooldown.current <= 0 && threatD2 < 2.2 ** 2 && pSpeed > 4) {
         hitCooldown.current = 1.5; ped.fleeUntil = t + 4; addCrime("ped"); cb.current.event("shake"); sfx.thud();
@@ -1023,6 +1270,64 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         // Phase 9 ragdoll-lite: the ped goes down and FLAILS for a beat
         // (procedural limbs, no solver) before the usual get-up-and-run
         ped.downUntil = t + 2.2; ped.flailUntil = t + 1.2;
+      }
+    }
+    // ---- Phase 55: CROWD CHATTER — when the player is on foot
+    // among a knot of peds, a low procedural murmur rises now and
+    // then (sfx.chatter: band-passed voice-like syllables —
+    // atmosphere, NOT voice acting; nobody is saying words). One
+    // scan per cooldown tick, and the crowd stays hushed for a few
+    // seconds after any incident: nobody small-talks over a crash.
+    // The in-game ambient bed otherwise stays what Phase 46 built
+    // — the dynamic score (Tunes > room hold > score) — plus the
+    // menu's waves-and-gulls ambience; there is no separate
+    // always-on city hum, and none is faked here. ----
+    if (t > chatterCd.current) {
+      chatterCd.current = t + 1.5;
+      if (!G.driving && !G.interior && !G.status && t - INCIDENT.at > 3) {
+        let near = 0, nd = Infinity;
+        for (const ped of G.peds) {
+          if (!ped.active || t < ped.downUntil) continue;
+          const d2 = (ped.x - px) ** 2 + (ped.z - pz) ** 2;
+          if (d2 < 13 ** 2) { near += 1; if (d2 < nd) nd = d2; }
+        }
+        if (near >= 3) { sfx.chatter(0.014 + 0.03 * (1 - Math.sqrt(nd) / 13)); chatterCd.current = t + 3 + Math.random() * 5; }
+      }
+    }
+    // ---- Phase 57: SOUND OF THE CITY — footsteps, harbour
+    // ambience and the interior-muffle edge, driven here where the
+    // sim already knows where the player is. Every sound routes
+    // through audio.ts' sfx bus, so the N mute and the interior
+    // lowpass govern them all; nothing here writes game state. ----
+    if (!!G.interior !== wasInterior.current) { wasInterior.current = !!G.interior; setSfxMuffle(!!G.interior); }
+    {
+      // FOOTSTEPS: stride-length accumulation on the player's
+      // MEASURED planar speed (position delta per step — whoever
+      // moved the player, the feet follow). On foot only: not
+      // driving, swimming, riding the tram/bus or in a status
+      // overlay; a teleport reads as an absurd speed and is
+      // skipped by the < 14 gate, so respawns land silently.
+      const pp = stepPrev.current;
+      const spd = pp && dt > 0 ? Math.hypot(G.playerPos.x - pp.x, G.playerPos.z - pp.z) / dt : 0;
+      stepPrev.current = { x: G.playerPos.x, z: G.playerPos.z };
+      if (!G.driving && !G.swimming && !G.status && G.tramRide < 0 && G.busRide < 0 && spd > 0.9 && spd < 14) {
+        stepAcc.current += spd * dt;
+        const stride = G.playerSprinting ? 2.7 : G.crouched ? 1.25 : 1.95;
+        if (stepAcc.current >= stride) {
+          stepAcc.current = 0;
+          sfx.step(G.interior ? "floor" : surfaceKindAt(G.playerPos.x, G.playerPos.z), G.crouched ? 0.5 : G.playerSprinting ? 1.15 : 1);
+        }
+      } else stepAcc.current = 0;
+    }
+    if (!G.interior && !G.status) {
+      // HARBOUR AMBIENCE: gulls by day and the odd ship's horn,
+      // only with open water within earshot — sampled at the
+      // compass points ~26u out (the docks, the shore, the
+      // causeway, a boat deck all qualify; inland streets don't).
+      const nearWater = isWaterAt(px, pz) || isWaterAt(px + 26, pz) || isWaterAt(px - 26, pz) || isWaterAt(px, pz + 26) || isWaterAt(px, pz - 26);
+      if (nearWater) {
+        if (t > gullCd.current) { gullCd.current = t + 7 + Math.random() * 9; if (G.nightFactor < 0.65) sfx.gull(); }
+        if (t > shipCd.current) { shipCd.current = t + 30 + Math.random() * 40; sfx.shipHorn(); }
       }
     }
     // ---- police / wanted (Blueprint §4): line-of-sight + last-known search.
@@ -1064,11 +1369,38 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         const d = Math.hypot(cop.x - px, cop.z - pz);
         if (d < sightR && losClear(cop.x, cop.z, px, pz)) { seen = true; break; }
       }
-      if (!seen && want >= 4) seen = true; // police heli keeps eyes on you at 4+ stars
+      // Phase 56 ESCALATION TUNE: the heli keeps eyes on you at 4+
+      // stars — but only while you are EXPOSED TO THE SKY. The old
+      // rule forced seen=true unconditionally at 4★+, which quietly
+      // deleted every escape line the design promises: the wanted
+      // cooldown never ran (stars could never drop by hiding),
+      // lastKnown never froze (the search below never happened),
+      // and G.copSeen stayed true forever, so the Fixer's LOS
+      // refusal could never pass — at 4★+ the only exits were a
+      // cell or a hospital. Now the heli's thread breaks exactly
+      // where a real spotter's would: crouched IN COVER (the
+      // Phase 6/33 state — under an awning, behind a wall, tucked
+      // against a car) or INDOORS, its spot lapses and the ordinary
+      // LOS/search rules take over again. In the open — on foot in
+      // the street, swimming, or in any vehicle — it still pins
+      // you. (G.inCover is last step's vitals value here, the same
+      // one-step lag the peek rule below already reads.)
+      if (!seen && want >= 4 && !G.interior && !G.inCover) seen = true;
       playerSeen.current = seen;
       G.copSeen = seen; // Phase 29: shared mirror for the Fixer's LOS refusal
       if (seen) { lastKnown.current = { x: px, z: pz }; G.wantedCooldown = 0; }
     } else { playerSeen.current = false; G.copSeen = false; lastKnown.current = null; }
+    // Phase 56: the search sweep's shared angle advances ONCE per
+    // step (it used to advance once per searching cop per step, so
+    // the ring spun faster the more units joined the search).
+    if (want > 0 && !seen && lastKnown.current) searchAng.current += dt * 0.45;
+    // Phase 56: pursuit ROLES are counted across the active units
+    // in index order — unit 0 is always the chaser on your tail;
+    // unit 1 becomes the BLOCKER at 3★+ (below). Roles exist only
+    // while you are seen and driving; break sight and every unit
+    // falls back to converge/search, exactly as before — nobody
+    // holds a role on knowledge they don't have.
+    let activeRole = 0;
     G.cops.forEach((cop, i) => {
       const should = i < Math.min(6, want + (want > 0 ? 1 : 0));
       if (should && !cop.active) {
@@ -1088,16 +1420,75 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       }
       if (!cop.active) return;
       if (want === 0) { cop.active = false; return; }
+      const role = activeRole; activeRole += 1;
       // target: player if seen, else last-known; sweep around last-known on arrival
       // Phase 20: NG+ patrols drill harder — cruise speeds scale by
       // ngCopMult (+6%/level, capped +18%; the search sweep is
       // deliberately NOT scaled: searching is methodical, not fast)
       let tx = px, tz = pz, cruise = 25 * ngCopMult();
+      let speedFloor = 0; // Phase 56: role overrides for the speed ladder below
       if (!seen && lastKnown.current) {
         const lk = lastKnown.current;
         const dLk = Math.hypot(lk.x - cop.x, lk.z - cop.z);
-        if (dLk < 7) { searchAng.current += dt * 0.45; tx = lk.x + Math.sin(searchAng.current + i * 1.7) * 13; tz = lk.z + Math.cos(searchAng.current + i * 1.7) * 13; cruise = 8; }
+        if (dLk < 7) {
+          // ---- Phase 56: THE FAN — the sweep is a WIDENING SPIRAL
+          // now, not the fixed 13u ring it used to be. The ring
+          // radius grows with the time you have stayed unseen
+          // (G.wantedCooldown, the same clock that drops your
+          // stars — 9u at first, out to ~36u as the search runs
+          // its course), each unit rides its own ring of the fan
+          // (i % 3) at its own phase of the shared sweep angle,
+          // so the units spread over an annulus around last-known
+          // instead of queuing on one circle. The targets are
+          // steering points only: the isBlocked step below still
+          // keeps every unit out of the buildings. ----
+          const sweepR = Math.min(36, 9 + G.wantedCooldown * 1.1) + (i % 3) * 6;
+          const ang = searchAng.current + i * 2.1;
+          tx = lk.x + Math.sin(ang) * sweepR; tz = lk.z + Math.cos(ang) * sweepR; cruise = 8;
+        }
         else { tx = lk.x; tz = lk.z; cruise = 19 * ngCopMult(); }
+      } else if (seen && G.driving && G.activeCarId >= 0) {
+        // ---- Phase 56: PURSUIT ROLES (seen + driving only) ----
+        const mine = G.cars[G.activeCarId];
+        const ph = mine.state.heading;
+        const fx = Math.sin(ph), fz = Math.cos(ph); // player forward
+        const rx = Math.cos(ph), rz = -Math.sin(ph); // player side axis
+        const relX = cop.x - px, relZ = cop.z - pz;
+        const along = relX * fx + relZ * fz; // + ahead of the player
+        const lat = relX * rx + relZ * rz; // signed side offset
+        if (role === 1 && want >= 3) {
+          // ROLLING BLOCK: the second unit stops chasing your
+          // bumper and races for a point AHEAD of your heading,
+          // then holds a rolling pace there (the speed floor
+          // below) — a wall you have to steer around, driven
+          // through the ordinary steering like everything else.
+          const lead = THREE.MathUtils.clamp(pSpeed * 1.15, 10, 30);
+          tx = px + fx * lead; tz = pz + fz * lead;
+          const dBlock = Math.hypot(tx - cop.x, tz - cop.z);
+          if (dBlock < 8 && along > 0) speedFloor = Math.max(4.5, pSpeed * 0.72);
+        } else if (want >= 4) {
+          // PIT: a chaser alongside your REAR QUARTER at matched
+          // speed (and real pace — no PIT at a crawl) steers INTO
+          // the quarter for ~0.9 s. The shove itself is not
+          // scripted: the cop's motion stays the ordinary
+          // kinematic step, and the contact resolves through the
+          // Phase 4 vehicle-collision solver below, which
+          // exchanges momentum with your car. Cooldown per unit
+          // (6–10 s) so attempts punctuate a chase, not grind it.
+          if ((cop.pitUntil ?? 0) > t) {
+            const side = lat >= 0 ? 1 : -1;
+            tx = px - fx * 2.1 + rx * side * 0.6; tz = pz - fz * 2.1 + rz * side * 0.6;
+            speedFloor = Math.min(cruise, pSpeed + 3);
+          } else if (t >= (cop.pitCdUntil ?? 0) && pSpeed > 8
+            && along > -3.5 && along < 1.5 && Math.abs(lat) > 1.7 && Math.abs(lat) < 4.3
+            && Math.abs(cop.speed - pSpeed) < 9) {
+            cop.pitUntil = t + 0.9;
+            cop.pitCdUntil = t + 0.9 + 6 + Math.random() * 4;
+            const side = lat >= 0 ? 1 : -1;
+            tx = px - fx * 2.1 + rx * side * 0.6; tz = pz - fz * 2.1 + rz * side * 0.6;
+            speedFloor = Math.min(cruise, pSpeed + 3);
+          }
+        }
       }
       const dx = tx - cop.x, dz = tz - cop.z;
       const dist = Math.hypot(dx, dz);
@@ -1106,7 +1497,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       turn = Math.atan2(Math.sin(turn), Math.cos(turn));
       const prevCopSpeed = cop.speed;
       cop.heading += THREE.MathUtils.clamp(turn, -2.4 * dt, 2.4 * dt);
-      const targetSpeed = dist > 14 ? cruise : dist > 5 ? Math.min(cruise, 13) : 4;
+      const targetSpeed = Math.max(speedFloor, dist > 14 ? cruise : dist > 5 ? Math.min(cruise, 13) : 4);
       cop.speed += THREE.MathUtils.clamp(targetSpeed - cop.speed, -18 * dt, 10 * dt);
       const nx = cop.x + Math.sin(cop.heading) * cop.speed * dt;
       const nz = cop.z + Math.cos(cop.heading) * cop.speed * dt;
@@ -1148,6 +1539,11 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         if (crashCd.current <= 0) {
           crashCd.current = 0.4;
           sfx.crash();
+          // Phase 55: a real impact is an INCIDENT — traffic
+          // brakes, peds gawk (consumed at the top of the step).
+          // Stamped beside the sound on the same 0.4 s gate; the
+          // crime above stays the only wanted consequence.
+          if (res.damage > 5) stampIncident("crash", ox ?? mine.state.x, oz ?? mine.state.z);
           G.shakeAmp = Math.min(0.55, res.damage * 0.035);
           cb.current.event("shake");
           if (crimeKind && res.damage > 5) addCrime("hit");
@@ -1183,7 +1579,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
           mine.state.speed = res.a.vx * Math.sin(mine.state.heading) + res.a.vz * Math.cos(mine.state.heading);
           mine.damage = Math.min(100, mine.damage + res.damage);
           other.damage = Math.min(100, other.damage + res.damage * 0.8);
-          if (crashCd.current <= 0) { crashCd.current = 0.4; sfx.crash(); G.shakeAmp = Math.min(0.55, res.damage * 0.035); cb.current.event("shake"); if (res.damage > 5) addCrime("hit"); }
+          if (crashCd.current <= 0) { crashCd.current = 0.4; sfx.crash(); if (res.damage > 5) stampIncident("crash", keepX, keepZ); G.shakeAmp = Math.min(0.55, res.damage * 0.035); cb.current.event("shake"); if (res.damage > 5) addCrime("hit"); }
         } else if (res.a.x !== mine.state.x || res.a.z !== mine.state.z) { mine.state.x = res.a.x; mine.state.z = res.a.z; }
       });
     }
@@ -1232,6 +1628,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       // Phase 12: manual min loop (was filter+map+spread = 3 arrays per step)
       let nearestCop = 999;
       for (const c of G.cops) if (c.active) { const d = Math.hypot(c.x - px, c.z - pz); if (d < nearestCop) nearestCop = d; }
+      setSirenProximity(nearestCop); // Phase 57: the wail's distance feed (audio.ts audioTick)
       // disguise-lite (A5): while seen, remember the car + district; while
       // UNSEEN, heat bleeds faster if you've swapped either since
       if (seen) disguise.current = { carId: G.activeCarId, district: districtAt(px, pz) };
@@ -1267,6 +1664,115 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
     } else G.bustTimer = 0;
     // Phase 16: advance the arrest escort (completion sets busted)
     if (ESCORT.active) stepEscort(dt);
+    // ---- Phase 56: THE FOOT OFFICER — on-foot pursuit + the
+    // TACKLE. At 2★+, when a patrol car has pulled up near an
+    // on-foot player, its officer gets out and runs the pursuit on
+    // foot — the cars can't follow into alleys; he can. Chase
+    // speed 7.0 u/s: faster than your walk (4.2), slower than a
+    // full sprint (8), so a fresh player outruns him in a straight
+    // line but he steers at your live position and cuts the
+    // corners you must run around. At arm's reach on a player who
+    // is NOT sprinting he holds a grab — bust pressure at 1.0/s,
+    // the Phase 9 K9 pattern (it still only CONVERTS through the
+    // bust block above, which needs his car near). Against a
+    // SPRINTER inside 3.4u he commits to a tackle: a 0.32 s lunge
+    // at the position you occupied when he launched. Connect
+    // (within 1.7u at the resolve and outside the Phase 53 dodge
+    // i-frames) and the bust meter jumps +1.5 at once; whiff —
+    // dodged or sidestepped — and he needs 1.2 s on the ground,
+    // with a 4 s cooldown either way. He writes NOTHING but
+    // bustTimer: no crime, no wanted, no second arrest path. ----
+    {
+      const fc = footCop.current;
+      const stepFoot = (tx: number, tz: number, speed: number): void => {
+        // the escort officer's steering, axis-separated on the
+        // blocker map (game/escort.ts' moveOfficer pattern)
+        const dx = tx - fc.x, dz = tz - fc.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.05) { fc.moving = false; return; }
+        const desired = Math.atan2(dx, dz);
+        let turn = desired - fc.heading;
+        turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+        fc.heading += THREE.MathUtils.clamp(turn, -3.4 * dt, 3.4 * dt);
+        const step = Math.min(dist, speed * dt);
+        const nx = fc.x + Math.sin(fc.heading) * step;
+        const nz = fc.z + Math.cos(fc.heading) * step;
+        if (!isBlocked(nx, fc.z, 0.4)) fc.x = nx;
+        if (!isBlocked(fc.x, nz, 0.4)) fc.z = nz;
+        fc.moving = step > 0.01;
+      };
+      if (fc.active) {
+        const car = G.cops[fc.copIdx];
+        const dPlayer = Math.hypot(px - fc.x, pz - fc.z);
+        // retire: the chase is over, or it has left the ground he
+        // can work — wanted gone, a status landed, the escort
+        // officer took the scene, his car is gone, you drove off
+        // beyond his legs, or you took to the water / a room.
+        if (want === 0 || G.status || ESCORT.active || G.interior || G.swimming
+          || !car || !car.active
+          || (G.driving && dPlayer > 14)
+          || Math.hypot(car.x - fc.x, car.z - fc.z) > 80) fc.active = false;
+        else if (fc.mode === "recover") {
+          fc.moving = false;
+          fc.modeT -= dt;
+          if (fc.modeT <= 0) fc.mode = "chase";
+        } else if (fc.mode === "lunge") {
+          stepFoot(fc.lx, fc.lz, 11);
+          const nd = Math.hypot(px - fc.x, pz - fc.z);
+          fc.modeT -= dt;
+          if (nd <= 1.15 || fc.modeT <= 0) {
+            if (nd <= 1.7 && t >= G.dodgeUntil) {
+              // CONNECT — the meter jumps half its length at once
+              G.bustTimer = Math.min(3, G.bustTimer + 1.5);
+              sfx.thud();
+              if (G.settings.shake) G.shakeAmp = Math.min(0.5, G.shakeAmp + 0.12);
+              if (!fc.barked) { fc.barked = true; bark("Harbour Patrol", "Got you — stay DOWN!"); }
+              fc.mode = "recover"; fc.modeT = 0.9;
+            } else {
+              // WHIFF — dodged (the Phase 53 i-frames) or simply
+              // sidestepped: the lunge was committed to a point,
+              // and he pays for it on the ground.
+              fc.mode = "recover"; fc.modeT = 1.2;
+            }
+            fc.cdUntil = t + 4;
+          }
+        } else {
+          // chase: close to grab range and hold position there
+          if (dPlayer > 1.55) stepFoot(px, pz, 7.0); else fc.moving = false;
+          if (dPlayer <= 1.8 && !G.playerSprinting) {
+            G.bustTimer = Math.min(3, G.bustTimer + dt * 1.0); // the grab
+          } else if (dPlayer < 3.4 && dPlayer > 1.2 && G.playerSprinting && t >= fc.cdUntil) {
+            fc.mode = "lunge"; fc.modeT = 0.32; fc.lx = px; fc.lz = pz;
+            sfx.shout();
+          }
+        }
+      }
+      if (!fc.active && want >= 2 && !G.driving && !G.interior && !G.swimming && !G.status && !ESCORT.active) {
+        // deploy: the nearest patrol car that has pulled up (slow
+        // and close) puts its officer out on the player's side —
+        // the escort's spawn pattern, ring point walked clear.
+        let best = -1, bestD = 13;
+        G.cops.forEach((c, ci) => {
+          if (!c.active || c.speed >= 8) return;
+          const d = Math.hypot(c.x - px, c.z - pz);
+          if (d < bestD) { bestD = d; best = ci; }
+        });
+        if (best >= 0) {
+          const car = G.cops[best];
+          const away = Math.atan2(px - car.x, pz - car.z);
+          fc.x = car.x + Math.sin(away) * 2.2;
+          fc.z = car.z + Math.cos(away) * 2.2;
+          for (let k = 0; k < 6 && isBlocked(fc.x, fc.z, 0.4); k++) {
+            fc.x += (px - fc.x) * 0.3;
+            fc.z += (pz - fc.z) * 0.3;
+          }
+          fc.heading = away;
+          fc.copIdx = best;
+          fc.mode = "chase"; fc.modeT = 0; fc.cdUntil = t + 1; fc.barked = false; fc.moving = false;
+          fc.active = true;
+        }
+      }
+    }
     if (G.health <= 0 && !G.status) { if (ESCORT.active) cancelEscort(); G.status = "wasted"; G.statusTimer = 0; sfx.fail(); }
     if (G.status) {
       G.statusTimer += dt;
@@ -1944,7 +2450,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
     }
     function syncMeshes(tt: number) {
       frameNo.current += 1;
-      G.traffic.forEach((c, i) => { const g = trafficRefs.current[i]; if (g) { const sw = THREE.MathUtils.clamp((c.cargoSwerve ?? 0) + (c.hornSwerve ?? 0), -1.2, 1.2); g.visible = !c.dormant; g.position.set(c.x + (c.axis === "z" ? sw * 1.9 : 0), groundYAt(c.x, c.z), c.z + (c.axis === "x" ? sw * 1.9 : 0)); g.rotation.order = "YXZ"; g.rotation.set(c.pitch, c.heading, c.roll ?? 0); } const bc = beaconRefs.current[i]; if (bc) bc.visible = !!c.dispatch && (tt * 2.4) % 1 < 0.62; });
+      G.traffic.forEach((c, i) => { const g = trafficRefs.current[i]; if (g) { const sw = THREE.MathUtils.clamp((c.cargoSwerve ?? 0) + (c.hornSwerve ?? 0) + (c.yieldSwerve ?? 0), -1.2, 1.2); g.visible = !c.dormant; g.position.set(c.x + (c.axis === "z" ? sw * 1.9 : 0), groundYAt(c.x, c.z), c.z + (c.axis === "x" ? sw * 1.9 : 0)); g.rotation.order = "YXZ"; g.rotation.set(c.pitch, c.heading, c.roll ?? 0); } const bc = beaconRefs.current[i]; if (bc) bc.visible = !!c.dispatch && (tt * 2.4) % 1 < 0.62; });
       const reportT = performance.now() / 1000;
       G.peds.forEach((pd, i) => {
         const g = pedRefs.current[i]; if (!g) return;
@@ -1992,11 +2498,51 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
             rig.rArm.rotation.x = -0.85; rig.rFore.rotation.x = -0.5;
             rig.lArm.rotation.x = -0.55; rig.lFore.rotation.x = -0.45;
           }
+          if (pd.mode === "watch" && pd.watchPhone) {
+            // Phase 55: filming the incident — phone up at eye
+            // level, aimed at the scene the ped is facing (the
+            // brain holds the heading on the incident point)
+            rig.head.rotation.x = 0.08;
+            rig.rArm.rotation.x = -1.35; rig.rFore.rotation.x = -0.25;
+            rig.lArm.rotation.x = -1.15; rig.lFore.rotation.x = -0.35;
+          }
           if (pd.mode === "shelter") rig.torso.rotation.x = 0.14; // huddled
           if (tt < (pd.flinchUntil ?? 0)) {
             // gunfire hit reaction: arms thrown up, body recoils (A6)
             rig.lArm.rotation.x = -2.6; rig.rArm.rotation.x = -2.4;
             rig.torso.rotation.x = -0.28;
+          }
+          // ---- Phase 53: brawler swing + melee stagger poses ----
+          if ((pd.brawlUntil ?? 0) > tt && tt - (pd.swingAt ?? -9) >= 0 && tt - (pd.swingAt ?? -9) < 0.45) {
+            // the wind-up is the read: the arm climbs for the whole
+            // windupS window (the hit resolves at its end), then
+            // chops down through the rest of the pose window
+            const p = (tt - (pd.swingAt ?? 0)) / 0.45;
+            const w = MELEE.npcSwing.windupS / 0.45; // resolve point within the window
+            rig.rArm.rotation.x = p < w ? -2.5 * (p / w) : -2.5 + 3.1 * ((p - w) / (1 - w));
+            rig.rFore.rotation.x = -0.3;
+            rig.torso.rotation.y = -0.3 * Math.sin(Math.min(1, p) * Math.PI);
+          }
+          if (tt < (pd.handsUpUntil ?? 0) && (pd.brawlUntil ?? 0) <= tt) {
+            // Phase 55: SURRENDER — both arms straight up and
+            // HELD (the flinch above is a moment's startle; this
+            // is a stance, refreshed while the weapon stays out).
+            // The stagger pose below still wins if a hit lands.
+            // Phase 56 audit fix: the brawl guard matches the
+            // movement brain's (a brawler never surrenders) — this
+            // pose used to read handsUpUntil bare, so a brawler
+            // recruited mid-surrender posed arms-up over its own
+            // swing pose until the timer lapsed.
+            rig.lArm.rotation.x = -3.05; rig.rArm.rotation.x = -3.05;
+            rig.lFore.rotation.x = -0.12; rig.rFore.rotation.x = -0.12;
+            rig.torso.rotation.x = -0.1;
+          }
+          if (tt < (pd.staggerUntil ?? 0)) {
+            // reeling from a landed hit: rocked back, arms out for
+            // balance — wins over the flinch/swing poses above
+            rig.torso.rotation.x = -0.34;
+            rig.lArm.rotation.z = 0.75; rig.rArm.rotation.z = -0.75;
+            rig.head.rotation.x = -0.3;
           }
         }
         // Phase 14: the ragdoll pose itself — applied LAST so that
@@ -2014,7 +2560,7 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
         const glow = phoneGlowRefs.current[i];
         if (glow) {
           const nightF = 1 - THREE.MathUtils.clamp(elev * 1.6 + 0.35, 0, 1);
-          glow.visible = pd.active && !down && pd.mode === "phone" && nightF > 0.25;
+          glow.visible = pd.active && !down && (pd.mode === "phone" || (pd.mode === "watch" && pd.watchPhone === true)) && nightF > 0.25;
           if (glow.visible) glow.position.set(pd.x + Math.sin(pd.heading) * 0.34, 1.18, pd.z + Math.cos(pd.heading) * 0.34);
         }
         const marker = reportRefs.current[i];
@@ -2041,6 +2587,30 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
             g.rotation.set(0, ESCORT.heading, 0);
             if (ESCORT.moving) officerPhase.current += 1 / 30;
             animateHumanoid(officerRig, officerPhase.current * 6.4, ESCORT.moving ? 0.75 : 0, tt);
+          }
+        }
+      }
+      // ---- Phase 56: pose the foot-pursuit officer from footCop
+      // state — a hard run while chasing, a full-extension lean
+      // through the tackle lunge, and a bent-over breather while
+      // he recovers from one (connect or whiff alike) ----
+      {
+        const g = footRef.current;
+        if (g) {
+          const fc = footCop.current;
+          g.visible = fc.active;
+          if (fc.active) {
+            g.position.set(fc.x, groundYAt(fc.x, fc.z), fc.z);
+            g.rotation.set(0, fc.heading, 0);
+            if (fc.moving) footPhase.current += 1 / 30;
+            animateHumanoid(footRig, footPhase.current * 6.4, fc.moving ? 0.9 : 0, tt);
+            if (fc.mode === "lunge") {
+              footRig.torso.rotation.x = 0.55;
+              footRig.rArm.rotation.x = -1.9; footRig.lArm.rotation.x = -1.9;
+            } else if (fc.mode === "recover") {
+              footRig.torso.rotation.x = 0.32;
+              footRig.head.rotation.x = 0.3;
+            }
           }
         }
       }
@@ -2226,9 +2796,15 @@ export default function GameSystems({ paused, physicsRef, theme, cb, tokenCountR
       ))}
       {/* Phase 16: the arrest-escort officer (visible only mid-escort) */}
       {stage >= 4 && (
-        <group ref={officerRef} visible={false}>
-          <primitive object={officerRig.group} />
-        </group>
+        <>
+          <group ref={officerRef} visible={false}>
+            <primitive object={officerRig.group} />
+          </group>
+          {/* Phase 56: the foot-pursuit officer (tackle) — posed in syncMeshes */}
+          <group ref={footRef} visible={false}>
+            <primitive object={footRig.group} />
+          </group>
+        </>
       )}
       {/* Phase 17: the Harbour Wire courier van (tail missions only) */}
       <group ref={courierRef} visible={false}>

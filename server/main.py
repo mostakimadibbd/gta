@@ -13,7 +13,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("harborfall-server")
 
-app = FastAPI(title="Harborfall Multiplayer API", version="3.0.0")
+app = FastAPI(title="Harborfall Multiplayer API", version="3.1.0")
 ROOMS: dict[str, dict[str, WebSocket]] = {}
 PLAYER_STATES: dict[str, dict[str, dict[str, Any]]] = {}
 PLAYER_NAMES: dict[str, dict[str, str]] = {}

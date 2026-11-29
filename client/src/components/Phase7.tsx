@@ -10,6 +10,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { G, toast, bark, addCrime, nowS } from "../game/store";
 import { isBind } from "../game/keybinds";
+import { isInteractiveTarget } from "../keyboard";
 import { M } from "../game/missionState";
 import { pushPhoneMsg } from "../game/phone";
 import { sfx } from "../game/audio";
@@ -21,7 +22,7 @@ import {
   spawnValetCar, collectValetCar, endValetJob,
   COURIER_PAY_PER_DROP, COURIER_CHAIN_BONUS, COURIER_DROPS, courierLegSeconds,
   rollTaxiType, TAXI_TYPE_HINT, TAXI_TYPE_LABEL, TAXI_BOARD_LINES, CHATTY_LINES,
-  NERVOUS_DAMAGE_LINE, NERVOUS_DROPPED_LINE, settleFare,
+  NERVOUS_DAMAGE_LINE, NERVOUS_DROPPED_LINE, settleFare, fareWasClean,
   SNAG_DEPOTS, endSnagRun,
 } from "../game/jobs";
 import { BUSINESSES, APARTMENT, ECO, advanceDay, sleepToMorning, SLEEP_TICK, setHomePref, persistEco, RENTAL_PROPERTIES, RENTALS, buyRentalProperty, sellRentalProperty, payDueBill, rentalSellPrice, bizEventToday, markSnagFixed, bizSpeaker } from "../game/economy";
@@ -112,7 +113,10 @@ export default function Phase7Systems() {
   const valetOutAt = useRef(-1); // Phase 22: valet abort timer (out of the customer's car)
 
   useEffect(() => {
-    const dn = (e: KeyboardEvent) => { if (isBind(e, "interact") && !e.repeat) eDownAt.current = performance.now() / 1000; };
+    // Phase 52: a keydown inside an input (chat/name/room code) never
+    // arms the E clock. The keyup twin needs no guard — it only ever
+    // clears the clock, which is the safe direction in an input too.
+    const dn = (e: KeyboardEvent) => { if (isInteractiveTarget(e.target)) return; if (isBind(e, "interact") && !e.repeat) eDownAt.current = performance.now() / 1000; };
     const up = (e: KeyboardEvent) => { if (isBind(e, "interact")) eDownAt.current = -1; };
     window.addEventListener("keydown", dn);
     window.addEventListener("keyup", up);
@@ -235,6 +239,7 @@ export default function Phase7Systems() {
         if (exitT.current < 0) exitT.current = t;
         if (t - exitT.current > 4) {
           J.taxiPhase = "idle"; J.fareDest = null; J.fare = null; J.taxiType = ""; J.taxiCooldownUntil = t + 8; exitT.current = -1;
+          J.taxiStreak = 0; // Phase 58: a boarded passenger left standing breaks the clean-cab streak
           bark("Passenger", "Left me standing?! One star. ONE.");
         }
       } else {
@@ -258,7 +263,9 @@ export default function Phase7Systems() {
           const dmg = car.damage - J.boardDamage;
           const fare = 16 + J.fareDist * 0.3;
           // Phase 23: ALL tip maths lives in settleFare (game/jobs.ts)
-          const { tip, note } = settleFare(J.taxiType, fare, elapsed, par, dmg);
+          // Phase 58: the streak the driver carried INTO this fare
+          // rides along — settleFare grows a clean ride's tip by it.
+          const { tip, note } = settleFare(J.taxiType, fare, elapsed, par, dmg, J.taxiStreak);
           const total = Math.round(fare + tip);
           let stars = Math.max(1, Math.min(5, Math.round(3 + (elapsed <= par * 1.25 ? 1 : 0) + (dmg <= 2 ? 1 : 0) - (dmg > 15 ? 2 : 0))));
           if (J.taxiType === "nervous" && dmg > 0) stars = Math.min(stars, 2); // a frightened passenger doesn't round up
@@ -266,6 +273,11 @@ export default function Phase7Systems() {
           jobStats.taxiFares += 1; jobStats.taxiEarned += total;
           jobStats.taxiBestTip = Math.max(jobStats.taxiBestTip, Math.round(tip));
           jobStats.taxiTips += Math.round(tip);
+          // Phase 58: the streak settles with the fare — the SAME
+          // fareWasClean verdict settleFare used, so the record and
+          // the money can never disagree about this ride.
+          J.taxiStreak = fareWasClean(J.taxiType, dmg) ? J.taxiStreak + 1 : 0;
+          jobStats.taxiStreakBest = Math.max(jobStats.taxiStreakBest, J.taxiStreak);
           persistJobStats();
           pushPhoneMsg("Sable Cabs", `🚕 Fare complete: $${Math.round(fare)} fare + $${Math.round(tip)} tip = $${total}. ${note}. Passenger rating: ${"★".repeat(stars)}${"☆".repeat(5 - stars)}`);
           toast(`🚕 Fare $${Math.round(fare)} + tip $${Math.round(tip)} = $${total} — ${stars}★ ride`);

@@ -48,6 +48,7 @@ export const PICKUP_POINTS: Poi[] = [
 export interface JobStats {
   taxiFares: number; taxiEarned: number; taxiBestTip: number;
   taxiTips: number; // Phase 23: lifetime tips across all fares (personalities)
+  taxiStreakBest: number; // Phase 58: best clean-cab streak (consecutive clean fares)
   deliveries: number; deliveryEarned: number;
   racesRun: number; racesWon: number;
   bestTimes: Record<string, number>;
@@ -72,7 +73,7 @@ export interface JobStats {
   derbyWins: number;   // derbies won against the house score
 }
 export const jobStats: JobStats = {
-  taxiFares: 0, taxiEarned: 0, taxiBestTip: 0, taxiTips: 0, deliveries: 0, deliveryEarned: 0,
+  taxiFares: 0, taxiEarned: 0, taxiBestTip: 0, taxiTips: 0, taxiStreakBest: 0, deliveries: 0, deliveryEarned: 0,
   racesRun: 0, racesWon: 0, bestTimes: {},
   towDeliveries: 0, towEarned: 0, fishCaught: 0, fishEarned: 0, bestFish: null,
   farmLoads: 0, farmEarned: 0,
@@ -181,6 +182,16 @@ export const J = {
   taxiBarks: 0,                   // chatty lines fired this ride
   taxiBarkAt: 0,                  // clock time of the next chatty line
   taxiDmgBarked: false,           // the nervous passenger's first-knock complaint
+  // ---- Phase 58: CLEAN-CAB STREAK — consecutive completed fares
+  // that were clean (fareWasClean below). Session-live like every
+  // other J field; the BEST streak is the persisted record
+  // (jobStats.taxiStreakBest, inside the existing harborfall-
+  // jobstats key — no new census key). The streak grows only at
+  // the Phase7 completion site, breaks there on a rough ride, and
+  // breaks at the abandonment site (a boarded passenger left
+  // standing). A pickup-phase abort never boarded anyone, so it
+  // never touches the streak. ----
+  taxiStreak: 0,
   // delivery chain (3 legs from Lina's)
   delPhase: "idle" as "idle" | "pickup" | "dropoff",
   delLeg: 0, delPoint: null as Poi | null,
@@ -480,12 +491,26 @@ export const CHATTY_LINES = [
 export const NERVOUS_DAMAGE_LINE = "Was that— did we just HIT something?! That's the tip gone, driver. Gone.";
 export const NERVOUS_DROPPED_LINE = "Never again. I'll walk. In the rain. Uphill. Both ways.";
 
+/** Phase 58: what "a clean fare" means — ONE definition, read by
+ * settleFare's streak maths and by the Phase7 completion site's
+ * streak bookkeeping, so the tip and the streak can never disagree
+ * about the same ride. The damage line is the one the fare already
+ * used (dmg <= 2 earns the +$8 no-knock credit and the star), with
+ * the nervous fare's stricter standing rule on top: for them ANY
+ * knock already voids the tip, so any knock voids the clean sheet
+ * too. */
+export const fareWasClean = (type: TaxiType | "", dmg: number): boolean =>
+  dmg <= 2 && !(type === "nervous" && dmg > 0);
+
 /** THE tip calculation — the only place it happens. `par` is the
  * fare's expected duration (distance / 9, Phase 7's long-standing
  * yardstick); `dmg` is damage GAINED on the ride. Returns the tip
  * (unrounded — the caller rounds, as fares always have) and a
- * one-line note for the completion message. */
-export function settleFare(type: TaxiType | "", fare: number, elapsed: number, par: number, dmg: number): { tip: number; note: string } {
+ * one-line note for the completion message. Phase 58: `streakIn`
+ * is the clean-cab streak the driver carried INTO this ride (J.
+ * taxiStreak at boarding time is irrelevant — the completion site
+ * passes the streak as it stood before this fare settled). */
+export function settleFare(type: TaxiType | "", fare: number, elapsed: number, par: number, dmg: number, streakIn = 0): { tip: number; note: string } {
   let tip = 0;
   let note = "";
   const fast = elapsed <= par * 1.25;        // the standard speed window
@@ -500,6 +525,18 @@ export function settleFare(type: TaxiType | "", fare: number, elapsed: number, p
   // a calm ride for a passenger who'd spent it watching the clock.
   if (!note && type === "hurried") note = "Hurried fare — too slow for the speed bonus";
   if (!note) note = type === "chatty" ? "Talked the whole way — and tipped for the company" : "A clean harbour fare";
+  // ---- Phase 58: CLEAN-CAB STREAK — a clean ride (fareWasClean)
+  // driven on a banked streak pays its tip +10% per banked clean
+  // fare, capped at +50% (streak 5+). Applied AFTER the zeroing
+  // rules on purpose: a ride rough enough to void the tip is never
+  // clean (dmg > 15, or a nervous knock), so the streak can never
+  // resurrect a tip the passenger refused — and a slow-but-clean
+  // ride still earns the streak's cut of its +$8. ----
+  if (fareWasClean(type, dmg) && streakIn > 0 && tip > 0) {
+    const pct = Math.min(streakIn, 5) * 10;
+    tip += (tip * pct) / 100;
+    note += ` Clean-cab streak ${streakIn + 1} — tip +${pct}%.`;
+  }
   return { tip, note };
 }
 

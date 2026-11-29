@@ -31,7 +31,7 @@ import {
 } from "../game/westbrookData";
 import CarBody from "./CarBody";
 import { buildHumanoid, animateHumanoid, type HumanoidRig } from "../humanoid";
-import { glowTexture } from "../textures";
+import { glowTexture, scaledBoxUV } from "../textures";
 
 // register into the world (colliders + road lines + loaded flag)
 registerStreamedDistrict("westbrook", { blockers: WESTBROOK_BLOCKERS, roadX: WESTBROOK_ROADS.roadX, roadZ: WESTBROOK_ROADS.roadZ });
@@ -49,6 +49,7 @@ function facadeTexture(): THREE.Texture {
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; // Phase 54: UV tiling (scaledBoxUV)
   return tex;
 }
 function signTexture(text: string, fg: string, bg: string): THREE.Texture {
@@ -66,6 +67,10 @@ interface WalkerState { rig: HumanoidRig; x: number; z: number; heading: number;
 
 export default function WestbrookWorld({ night }: { night: number }) {
   const facade = useMemo(facadeTexture, []);
+  // Phase 54: constant-world-size window tiling + per-building phase
+  // (see textures.ts scaledBoxUV) — no more identical stretched grids
+  const buildingGeos = useMemo(() => WESTBROOK_BUILDINGS.map((b, i) =>
+    scaledBoxUV(new THREE.BoxGeometry(b.w, b.h, b.d), b.w, b.h, b.d, 8.4, 16.8, i + 301)), []);
   const welcomeSign = useMemo(() => signTexture("WESTBROOK", "#ffcf7d", "#1d2f26"), []);
   const siloOfficeSign = useMemo(() => signTexture("SILO OFFICE — ALWAYS OPEN", "#ffcf7d", "#232a31"), []);
   const viewpointSign = useMemo(() => signTexture("BREAKWATER POINT", "#e8ecef", "#3d2f1d"), []);
@@ -131,8 +136,7 @@ export default function WestbrookWorld({ night }: { night: number }) {
       </group>
       {/* buildings */}
       {WESTBROOK_BUILDINGS.map((b, i) => (
-        <mesh key={i} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
-          <boxGeometry args={[b.w, b.h, b.d]} />
+        <mesh key={i} geometry={buildingGeos[i]} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
           <meshStandardMaterial map={facade} color={b.color} roughness={0.85} />
         </mesh>
       ))}

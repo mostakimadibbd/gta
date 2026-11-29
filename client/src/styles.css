@@ -559,6 +559,40 @@ body,
 .aim-crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
 .aim-crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
 
+/* Phase 53: the hitmarker — an X of two rotated bars at screen
+   centre, flashed by the Hitmarker component (opacity driven from
+   G.hitmarkT). The .down variant is the knockdown marker: amber
+   and larger. Never selectable, never clickable. */
+.hitmarker {
+  position: fixed;
+  z-index: 5;
+  left: 50%;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  opacity: 0;
+}
+.hitmarker::before,
+.hitmarker::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2px;
+  height: 100%;
+  background: #e8f4f2;
+  box-shadow: 0 0 3px #000;
+}
+.hitmarker::before { transform: translate(-50%, -50%) rotate(45deg); }
+.hitmarker::after { transform: translate(-50%, -50%) rotate(-45deg); }
+.hitmarker.down { width: 26px; height: 26px; }
+.hitmarker.down::before,
+.hitmarker.down::after { background: #ffb340; width: 3px; }
+
 .game-dialog button + button {
   margin-left: 8px;
 }

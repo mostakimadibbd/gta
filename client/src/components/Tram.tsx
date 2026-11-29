@@ -95,6 +95,14 @@ export default function Tram() {
   useFrame((_, delta) => {
     const dt = Math.min(delta, 0.05);
     const st = state.current;
+    // Phase 57: the station chime is POSITIONAL — full volume for
+    // a rider, fading with distance, silent beyond ~65u. Until now
+    // every stop on the loop chimed at full volume city-wide.
+    const chimeNear = () => {
+      const cd = Math.hypot(TRAM.x - G.playerPos.x, TRAM.z - G.playerPos.z);
+      const cv = G.tramRide >= 0 ? 1 : cd >= 65 ? 0 : Math.max(0.1, 1.05 - cd / 65);
+      if (cv > 0) sfx.chime(cv);
+    };
     // ---------- motion ----------
     if (st.mode === "run") {
       const { dist, idx } = distToNextStop(TRAM.s);
@@ -112,11 +120,11 @@ export default function Tram() {
         TRAM.s = TRAM_STOPS[idx].s; TRAM.speed = 0;
         st.mode = "dwell"; st.dwellT = 6; st.closing = false; st.armed = -1;
         TRAM.stopped = true; TRAM.stationIdx = idx;
-        sfx.chime();
+        chimeNear();
       }
     } else {
       st.dwellT -= dt;
-      if (st.dwellT < 0.8 && !st.closing) { st.closing = true; sfx.chime(); }
+      if (st.dwellT < 0.8 && !st.closing) { st.closing = true; chimeNear(); }
       if (st.dwellT <= 0) { st.mode = "run"; TRAM.stopped = false; TRAM.stationIdx = -1; TRAM.speed = 0.4; }
     }
     TRAM.doorOpen += ((TRAM.stopped && !st.closing ? 1 : 0) - TRAM.doorOpen) * Math.min(1, dt * 5);

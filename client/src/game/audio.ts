@@ -1,6 +1,8 @@
 // Harborfall audio — pure WebAudio, no audio files. Starts after first gesture.
 let ctx: AudioContext | null = null; let muted = false;
 let engineOsc: OscillatorNode | null = null; let engineGain: GainNode | null = null;
+let engineFilter: BiquadFilterNode | null = null; // Phase 51: the engine voice's lowpass (cutoff follows revs + load)
+let windSrc: AudioBufferSourceNode | null = null; let windFilter: BiquadFilterNode | null = null; let windGain: GainNode | null = null; // Phase 51: speed wind voice
 let sirenOsc: OscillatorNode | null = null; let sirenGain: GainNode | null = null; let sirenTimer = 0;
 export function isMuted() { return muted; }
 // Phase 32: the PLAYER's own siren (the service jobs' ambulance /
@@ -11,7 +13,7 @@ export function isMuted() { return muted; }
 // a stood-down shift can never leave a phantom siren running.
 let jobSiren = false;
 export function setJobSiren(on: boolean) { jobSiren = on; }
-export function toggleMute() { muted = !muted; if (engineGain) engineGain.gain.value = 0; if (sirenGain) sirenGain.gain.value = 0; if (themeMaster) themeMaster.gain.value = muted ? 0 : 0.5; if (clubMaster) clubMaster.gain.value = muted ? 0 : 0.4; return muted; }
+export function toggleMute() { muted = !muted; if (engineGain) engineGain.gain.value = 0; if (windGain) windGain.gain.value = 0; if (rainGain) rainGain.gain.value = 0; if (sirenGain) sirenGain.gain.value = 0; if (themeMaster) themeMaster.gain.value = muted ? 0 : 0.5; if (clubMaster) clubMaster.gain.value = muted ? 0 : 0.4; return muted; }
 function ac(): AudioContext | null {
   if (typeof window === "undefined") return null;
   if (!ctx) { try { ctx = new AudioContext(); } catch { return null; } }
@@ -19,6 +21,51 @@ function ac(): AudioContext | null {
   return ctx;
 }
 export function initAudio() { ac(); }
+// ---------------------------------------------------------------------------
+// Phase 57: THE MASTER CHAIN + THE SFX BUS. Every voice in the game
+// used to connect straight to ctx.destination, so a shotgun blast
+// (0.55 peak) summed with the score, the engine and a siren could
+// clip the output with nothing to catch it. Now every connect in
+// this file lands on ONE DynamicsCompressor (the master), which
+// tames summed peaks — the mix discipline is a mechanism, not a
+// promise. One-shots additionally run through the SFX BUS: a shared
+// lowpass whose cutoff is the INTERIOR MUFFLE — step inside and the
+// city's sharp sounds (shots, horns, the siren outside, chatter)
+// dull to a through-the-wall 950 Hz while your own quiet sounds
+// stay close. Music keeps its own buses (theme / club / musicBus)
+// into the same master, unmuffled — a room's music is the room's.
+// ---------------------------------------------------------------------------
+let masterNode: DynamicsCompressorNode | null = null;
+function masterOut(a: AudioContext): AudioNode {
+  if (!masterNode) {
+    const comp = a.createDynamicsCompressor();
+    comp.threshold.value = -16; comp.knee.value = 18; comp.ratio.value = 5;
+    comp.attack.value = 0.004; comp.release.value = 0.24;
+    comp.connect(a.destination);
+    masterNode = comp;
+  }
+  return masterNode;
+}
+let sfxFilter: BiquadFilterNode | null = null;
+let sfxMuffled = false;
+function sfxOut(a: AudioContext): AudioNode {
+  if (!sfxFilter) {
+    const f = a.createBiquadFilter(); f.type = "lowpass";
+    f.frequency.value = sfxMuffled ? 950 : 16000;
+    f.connect(masterOut(a));
+    sfxFilter = f;
+  }
+  return sfxFilter;
+}
+/** Phase 57: GameSystems calls this on the interior edge. Ramped,
+ * never switched, so entering a room dulls the city over ~0.3 s
+ * instead of clicking it off. */
+export function setSfxMuffle(on: boolean) {
+  if (on === sfxMuffled) return;
+  sfxMuffled = on;
+  const a = ac(); if (!a || !sfxFilter) return;
+  sfxFilter.frequency.setTargetAtTime(on ? 950 : 16000, a.currentTime, 0.12);
+}
 // Phase 35: shared-context access for game/tunes.ts (the Sable Tunes
 // player runs its two new loops on the same AudioContext, through a
 // bus gain like the theme/club masters). The bus starts at the
@@ -30,7 +77,7 @@ export function initAudio() { ac(); }
 export function audioCtx(): AudioContext | null { return ac(); }
 export function musicBus(vol: number): GainNode | null {
   const a = ac(); if (!a) return null;
-  const g = a.createGain(); g.gain.value = muted ? 0 : vol; g.connect(a.destination); return g;
+  const g = a.createGain(); g.gain.value = muted ? 0 : vol; g.connect(masterOut(a)); return g;
 }
 export function syncMusicBus(g: GainNode | null, vol: number) {
   if (g) { try { g.gain.value = muted ? 0 : vol; } catch { /* node gone */ } }
@@ -42,7 +89,7 @@ function blip(freq: number, dur: number, type: OscillatorType, vol: number, when
   if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, freq + slide), a.currentTime + when + dur);
   g.gain.setValueAtTime(vol, a.currentTime + when);
   g.gain.exponentialRampToValueAtTime(0.001, a.currentTime + when + dur);
-  o.connect(g).connect(a.destination); o.start(a.currentTime + when); o.stop(a.currentTime + when + dur + 0.02);
+  o.connect(g).connect(sfxOut(a)); o.start(a.currentTime + when); o.stop(a.currentTime + when + dur + 0.02);
 }
 function noiseBurst(dur: number, vol: number, cutoff: number) {
   const a = ac(); if (!a || muted) return;
@@ -53,7 +100,22 @@ function noiseBurst(dur: number, vol: number, cutoff: number) {
   const src = a.createBufferSource(); src.buffer = buf;
   const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = cutoff;
   const g = a.createGain(); g.gain.value = vol;
-  src.connect(f); f.connect(g); g.connect(a.destination); src.start();
+  src.connect(f); f.connect(g); g.connect(sfxOut(a)); src.start();
+}
+/** Phase 55: one crowd-chatter syllable — a low sawtooth "voice"
+ * run through a bandpass so it reads as a muffled human murmur at
+ * distance, never as a note. Part of sfx.chatter below. */
+function chatterSyllable(a: AudioContext, t0: number, freq: number, dur: number, vol: number) {
+  const o = a.createOscillator(); const f = a.createBiquadFilter(); const g = a.createGain();
+  o.type = "sawtooth";
+  o.frequency.setValueAtTime(freq, t0);
+  o.frequency.exponentialRampToValueAtTime(Math.max(60, freq * (0.82 + Math.random() * 0.2)), t0 + dur);
+  f.type = "bandpass"; f.frequency.value = 620 + Math.random() * 480; f.Q.value = 1.1;
+  g.gain.setValueAtTime(0.0001, t0);
+  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.03);
+  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(f); f.connect(g); g.connect(sfxOut(a));
+  o.start(t0); o.stop(t0 + dur + 0.02);
 }
 export const sfx = {
   pickup() { blip(880, 0.12, "sine", 0.16); blip(1320, 0.18, "sine", 0.14, 0.07); },
@@ -64,10 +126,10 @@ export const sfx = {
   door() { blip(160, 0.09, "square", 0.08, 0, -60); },
   // Phase 13: the Sable Line's two-tone station chime (doors opening /
   // closing) — a soft railway ding-ding, sine so it never grates.
-  chime() { blip(1318, 0.16, "sine", 0.12); blip(988, 0.22, "sine", 0.11, 0.14); },
+  chime(vol = 1) { blip(1318, 0.16, "sine", 0.12 * vol); blip(988, 0.22, "sine", 0.11 * vol, 0.14); }, // Phase 57: vol — Tram.tsx passes distance
   crash() { noiseBurst(0.28, 0.32, 900); blip(90, 0.25, "sawtooth", 0.12, 0, -40); },
   thud() { noiseBurst(0.12, 0.18, 500); },
-  horn() { blip(370, 0.38, "square", 0.07); blip(466, 0.38, "square", 0.07); },
+  horn(vol = 1) { blip(370, 0.38, "square", 0.07 * vol); blip(466, 0.38, "square", 0.07 * vol); }, // Phase 57: vol — traffic honks pass distance
   jump() { blip(300, 0.18, "sine", 0.1, 0, 260); },
   land() { noiseBurst(0.06, 0.07, 400); },
   click() { blip(740, 0.06, "triangle", 0.1); },
@@ -75,6 +137,7 @@ export const sfx = {
   star() { blip(523, 0.12, "square", 0.08); blip(784, 0.2, "square", 0.08, 0.09); },
   busted() { [392, 330, 262].forEach((f, i) => blip(f, 0.25, "triangle", 0.12, i * 0.14)); },
   skid() { noiseBurst(0.3, 0.1, 2600); },
+  scrape() { noiseBurst(0.22, 0.12, 3400); noiseBurst(0.13, 0.07, 5400); }, // Phase 51: metal-on-wall side-swipe — two bright hiss bursts
   thunder(delaySec = 0) {
     const fire = () => { noiseBurst(0.9, 0.22, 200); blip(52, 0.9, "sine", 0.18, 0.04, -18); noiseBurst(0.4, 0.1, 500); };
     if (delaySec > 0) window.setTimeout(fire, delaySec * 1000); else fire();
@@ -92,7 +155,7 @@ export const sfx = {
     f.frequency.exponentialRampToValueAtTime(2600, a.currentTime + 0.4);
     f.frequency.exponentialRampToValueAtTime(300, a.currentTime + 0.55);
     const g = a.createGain(); g.gain.value = 0.24;
-    src.connect(f); f.connect(g); g.connect(a.destination); src.start();
+    src.connect(f); f.connect(g); g.connect(sfxOut(a)); src.start();
     blip(64, 0.7, "sine", 0.4, 0.1, -26); // impact body
     noiseBurst(0.18, 0.16, 300);
   },
@@ -110,6 +173,22 @@ export const sfx = {
   glass() { noiseBurst(0.22, 0.3, 5200); noiseBurst(0.34, 0.16, 3600); blip(2400, 0.1, "triangle", 0.06, 0.02, -900); blip(3100, 0.08, "triangle", 0.05, 0.09, -1200); }, // window smash: highpass noise + falling shards
   alarm() { blip(1180, 0.14, "square", 0.06); blip(880, 0.14, "square", 0.06, 0.16); }, // car alarm chirp pair
   shout() { blip(300, 0.16, "sawtooth", 0.1, 0, 160); blip(420, 0.2, "sawtooth", 0.09, 0.14, -120); }, // startled ped shout
+  // Phase 55: CROWD CHATTER — 2–4 muffled voice-like syllables, the
+  // murmur of a knot of peds talking near the player. Pure
+  // atmosphere: formant-ish noise, NOT voice acting — nobody is
+  // saying words. GameSystems gates it (≥3 peds within 13u, on
+  // foot, long random cooldown, hushed after any fresh incident).
+  chatter(vol = 0.03) {
+    const a = ac(); if (!a || muted) return;
+    const n = 2 + Math.floor(Math.random() * 3);
+    const base = 95 + Math.random() * 55; // a low voice, or a higher one
+    let t0 = a.currentTime + 0.03;
+    for (let i = 0; i < n; i++) {
+      const dur = 0.07 + Math.random() * 0.06;
+      chatterSyllable(a, t0, base * (0.94 + Math.random() * 0.14), dur, vol);
+      t0 += dur + 0.03 + Math.random() * 0.05;
+    }
+  },
   register() { blip(1318, 0.09, "square", 0.07); blip(1760, 0.14, "square", 0.06, 0.08); noiseBurst(0.1, 0.06, 2400); }, // till drawer ding
   // ---- Phase 8: bat + fishing ----
   batSwing() { noiseBurst(0.16, 0.1, 700); blip(240, 0.14, "sine", 0.05, 0, 190); }, // wooden whoosh: low swept noise
@@ -119,6 +198,74 @@ export const sfx = {
   reel() { blip(500 + Math.random() * 120, 0.05, "square", 0.045); }, // ratchet click (called repeatedly while reeling)
   catchFish() { [659, 784, 988].forEach((f, i) => blip(f, 0.14, "triangle", 0.1, i * 0.07)); }, // little landed-it jingle
   snap() { noiseBurst(0.08, 0.2, 3000); blip(1400, 0.1, "square", 0.08, 0, -700); }, // line snapping
+  // ---- Phase 53: FIGHTING feedback — the hitmarker tick (a short,
+  // dry, high click that reads as "connected" without competing
+  // with the impact thud under it), the DOWN sound (a falling body
+  // note: low thump + a descending blip, distinct from every hit
+  // tick so a knockdown is audible with eyes off the marker), the
+  // blocked-hit knock (a hard, flat guard smack — no body in it),
+  // and the dodge whoosh (air, no contact). ----
+  hitmark() { blip(2100, 0.045, "square", 0.075); noiseBurst(0.03, 0.05, 3600); },
+  pedDown() { noiseBurst(0.16, 0.26, 380); blip(150, 0.28, "sine", 0.2, 0, -95); },
+  blockHit() { noiseBurst(0.07, 0.2, 900); blip(320, 0.06, "square", 0.07, 0, -60); },
+  dodge() { noiseBurst(0.14, 0.07, 1500); },
+  // ---- Phase 57: FOOTSTEPS — one soft tap per stride, voiced by
+  // the surface underfoot (world.ts surfaceKindAt at the call site
+  // in GameSystems; "floor" indoors). A filtered noise tap plus a
+  // faint body thump whose pitch falls as the surface softens:
+  // concrete short and bright, grass/sand longer and duller, floor
+  // a quiet wooden knock. Deliberately the quietest voice in the
+  // mix — it sits under everything. ----
+  step(surface: "asphalt" | "dirt" | "grass" | "sand" | "floor", vol = 1) {
+    const P = {
+      asphalt: { cut: 1150, dur: 0.055, v: 0.05, thump: 150 },
+      dirt: { cut: 750, dur: 0.075, v: 0.045, thump: 120 },
+      grass: { cut: 520, dur: 0.09, v: 0.04, thump: 105 },
+      sand: { cut: 640, dur: 0.1, v: 0.048, thump: 95 },
+      floor: { cut: 900, dur: 0.05, v: 0.034, thump: 175 },
+    }[surface];
+    noiseBurst(P.dur, P.v * vol, P.cut);
+    blip(P.thump, 0.05, "sine", 0.018 * vol, 0, -40);
+  },
+  // ---- Phase 57: the photo-mode SHUTTER — a two-part mechanical
+  // click (curtain snap, then the clack) replacing the plain UI
+  // click the capture used to borrow. ----
+  shutter() { blip(1900, 0.03, "square", 0.09); noiseBurst(0.035, 0.12, 3200); blip(1150, 0.045, "square", 0.07, 0.055); noiseBurst(0.05, 0.07, 1800); },
+  // ---- Phase 57: a distant SHIP'S HORN across the harbour — two
+  // low tones together through a heavy lowpass, slow attack, so it
+  // reads as far away and large. GameSystems sounds it now and
+  // then while the player is within earshot of open water. ----
+  shipHorn() {
+    const a = ac(); if (!a || muted) return;
+    for (const fq of [98, 147]) {
+      const o = a.createOscillator(); const g = a.createGain();
+      const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 420;
+      o.type = "sawtooth"; o.frequency.value = fq;
+      g.gain.setValueAtTime(0.0001, a.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.028, a.currentTime + 0.35);
+      g.gain.setValueAtTime(0.028, a.currentTime + 1.15);
+      g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + 1.9);
+      o.connect(f); f.connect(g); g.connect(sfxOut(a));
+      o.start(); o.stop(a.currentTime + 1.95);
+    }
+  },
+  // ---- Phase 57: an in-world GULL — the menu theme keeps its own
+  // gull on the theme bus; this one lives on the sfx bus so it can
+  // cry over the docks mid-game. Same descending-chirp recipe. ----
+  gull() {
+    const a = ac(); if (!a || muted) return;
+    const t0 = a.currentTime + 0.03;
+    for (const off of [0, 0.3]) {
+      const o = a.createOscillator(); const g = a.createGain();
+      o.type = "sine";
+      o.frequency.setValueAtTime(1420, t0 + off);
+      o.frequency.exponentialRampToValueAtTime(860, t0 + off + 0.17);
+      g.gain.setValueAtTime(0.0001, t0 + off);
+      g.gain.exponentialRampToValueAtTime(0.02, t0 + off + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.22);
+      o.connect(g); g.connect(sfxOut(a)); o.start(t0 + off); o.stop(t0 + off + 0.26);
+    }
+  },
 };
 export function isMenuThemePlaying() { return themeTimer !== null; }
 // ---------------------------------------------------------------------------
@@ -291,7 +438,7 @@ function maybeGull() {
 }
 export function startMenuTheme() {
   const a = ac(); if (!a || themeTimer !== null) return;
-  themeMaster = a.createGain(); themeMaster.gain.value = muted ? 0 : 0.5; themeMaster.connect(a.destination);
+  themeMaster = a.createGain(); themeMaster.gain.value = muted ? 0 : 0.5; themeMaster.connect(masterOut(a));
   themeStep = 0; themeNextTime = a.currentTime + 0.06;
   startAmbience();
   themeTimer = window.setInterval(() => {
@@ -347,7 +494,7 @@ function scheduleClubStep(step: number, t: number) {
 }
 export function startClubBass() {
   const a = ac(); if (!a || clubTimer !== null) return;
-  clubMaster = a.createGain(); clubMaster.gain.value = muted ? 0 : 0.4; clubMaster.connect(a.destination);
+  clubMaster = a.createGain(); clubMaster.gain.value = muted ? 0 : 0.4; clubMaster.connect(masterOut(a));
   clubStep = 0; clubNextTime = a.currentTime + 0.06;
   clubTimer = window.setInterval(() => {
     if (!ctx || !clubMaster) return;
@@ -361,28 +508,143 @@ export function stopClubBass() {
   clubMaster = null;
 }
 
-/** Call every ~200ms from HUD loop: engine hum tied to speed + siren when wanted. */
+/** Phase 57: the nearest active patrol unit's distance, fed by
+ * GameSystems (which already computes nearestCop for the bust
+ * block) so the wail below can be positional. audio.ts cannot read
+ * the store — store.ts imports sfx from here — so the distance
+ * arrives through this setter, the setJobSiren pattern. */
+let sirenDist = 999;
+let sirenPrevDist = -1;
+let sirenPrevT = 0;
+export function setSirenProximity(d: number) { sirenDist = d; }
+
+/** Call every ~200ms from HUD loop: siren when wanted.
+ * Phase 51: the ENGINE voice moved out of here — it is RPM-based
+ * now and needs per-frame throttle/gear resolution, so Vehicle.tsx
+ * drives engineVoice()/windVoice() from its frame loop instead.
+ * (Before Phase 51 this function ran a single sawtooth whose pitch
+ * was linear in road speed — no gears, no throttle.)
+ * Phase 57: the wail is POSITIONAL. Until now it played at one
+ * fixed quiet volume whenever wanted > 0 — a unit two districts
+ * away sounded exactly like one on your bumper. Now its gain
+ * follows the nearest unit's distance (full at point-blank, gone
+ * by ~85u) and its pitch carries a mild true Doppler from the
+ * closing rate between ticks (a unit gaining on you bends up to
+ * +6%, one falling behind bends down). The player's own service
+ * siren (jobSiren with no wanted level) reads as 5u away — it is
+ * mounted on your roof, after all. The gain runs through the sfx
+ * bus, so hiding indoors muffles the wail outside like everything
+ * else out there. */
 export function audioTick(driving: boolean, speedKph: number, wanted: number) {
   const a = ac(); if (!a) return;
-  if (driving && !muted) {
-    if (!engineOsc || !engineGain) {
-      const osc = a.createOscillator(); const gain = a.createGain();
-      osc.type = "sawtooth"; gain.gain.value = 0;
-      const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 420;
-      osc.connect(f); f.connect(gain); gain.connect(a.destination); osc.start();
-      engineOsc = osc; engineGain = gain;
-    }
-    engineOsc.frequency.value = 55 + speedKph * 1.6;
-    engineGain.gain.value = 0.028 + Math.min(0.05, speedKph / 1800);
-  } else if (engineGain) engineGain.gain.value = 0;
+  void driving; void speedKph; // kept in the signature for the HUD caller; the engine no longer reads them here
   if ((wanted > 0 || jobSiren) && !muted) {
     if (!sirenOsc || !sirenGain) {
       const osc = a.createOscillator(); const gain = a.createGain();
       osc.type = "triangle"; gain.gain.value = 0.02;
-      osc.connect(gain); gain.connect(a.destination); osc.start();
+      osc.connect(gain); gain.connect(sfxOut(a)); osc.start();
       sirenOsc = osc; sirenGain = gain;
     }
-    sirenTimer += 0.2; sirenOsc.frequency.value = 700 + Math.sin(sirenTimer * 4.2) * 220;
-    if (sirenGain) sirenGain.gain.value = 0.018;
-  } else if (sirenGain) sirenGain.gain.value = 0;
+    const dist = jobSiren && wanted === 0 ? 5 : sirenDist;
+    const prox = Math.max(0, 1 - dist / 85);
+    let dop = 1;
+    const now = a.currentTime;
+    if (sirenPrevDist >= 0 && now > sirenPrevT + 0.05) {
+      const closing = (sirenPrevDist - dist) / (now - sirenPrevT); // u/s, + = gaining on you
+      dop = 1 + Math.max(-0.06, Math.min(0.06, closing * 0.004));
+    }
+    sirenPrevDist = dist; sirenPrevT = now;
+    sirenTimer += 0.2; sirenOsc.frequency.value = (700 + Math.sin(sirenTimer * 4.2) * 220) * dop;
+    if (sirenGain) sirenGain.gain.value = 0.055 * Math.pow(prox, 1.5);
+  } else if (sirenGain) { sirenGain.gain.value = 0; sirenPrevDist = -1; }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 51: ENGINE VOICE — an RPM model, not a speed loop. The caller
+// (Vehicle.tsx, per frame) passes the driven vehicle's speed as a
+// fraction of its own top speed plus a throttle load. Five gear
+// bands span the range: revs sweep each band and DROP at the shift,
+// so the note follows the engine, not the road — it blips up under
+// throttle at a standstill, falls as you lift off, and steps down a
+// gear's worth at every shift point. One sawtooth through a lowpass
+// whose cutoff opens with revs + load; pitchMul voices the kinds
+// (motorcycle higher, boats lower). Pure synthesis, no samples.
+// ---------------------------------------------------------------------------
+const rpmState = { rpm: 0.22 };
+export function engineVoice(dt: number, on: boolean, speedFrac: number, load: number, pitchMul = 1) {
+  const a = ac(); if (!a) return;
+  if (!on || muted) { if (engineGain) engineGain.gain.value = 0; rpmState.rpm = 0.22; return; }
+  if (!engineOsc || !engineGain || !engineFilter) {
+    const osc = a.createOscillator(); const gain = a.createGain();
+    const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 420;
+    osc.type = "sawtooth"; gain.gain.value = 0;
+    osc.connect(f); f.connect(gain); gain.connect(masterOut(a)); osc.start();
+    engineOsc = osc; engineGain = gain; engineFilter = f;
+  }
+  const sf = Math.min(1, Math.max(0, speedFrac));
+  const band = Math.min(4.999, sf * 5);
+  const inBand = band - Math.floor(band); // 0 at the shift point → 1 at the next
+  const target = 0.24 + inBand * 0.71 + load * 0.05;
+  // revs climb fast under load and fall slower off it (engine braking)
+  const rate = target > rpmState.rpm ? 6.5 : 3.0;
+  rpmState.rpm += (target - rpmState.rpm) * Math.min(1, rate * Math.max(dt, 0.001));
+  const rpm = rpmState.rpm;
+  engineOsc.frequency.value = (46 + rpm * 168) * pitchMul;
+  engineFilter.frequency.value = 280 + rpm * 950 + load * 420;
+  engineGain.gain.value = 0.026 + rpm * 0.02 + load * 0.013;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 51: WIND VOICE — a looped noise buffer through a bandpass,
+// gain and brightness rising with speed. The caller passes amt
+// 0..1 (already kind-scaled: boats get 0 — they have the water —
+// and the bicycle a whisper). One persistent source node, started
+// once; silence is a gain of 0, never a stop/start churn.
+// ---------------------------------------------------------------------------
+export function windVoice(on: boolean, amt: number) {
+  const a = ac(); if (!a) return;
+  if (!on || muted || amt <= 0.01) { if (windGain) windGain.gain.value = 0; return; }
+  if (!windSrc || !windFilter || !windGain) {
+    const len = a.sampleRate * 2;
+    const buf = a.createBuffer(1, len, a.sampleRate);
+    const d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    const src = a.createBufferSource(); src.buffer = buf; src.loop = true;
+    const f = a.createBiquadFilter(); f.type = "bandpass"; f.Q.value = 0.7; f.frequency.value = 600;
+    const g = a.createGain(); g.gain.value = 0;
+    src.connect(f); f.connect(g); g.connect(masterOut(a)); src.start();
+    windSrc = src; windFilter = f; windGain = g;
+  }
+  windFilter.frequency.value = 480 + amt * 1500;
+  windGain.gain.value = Math.pow(amt, 1.6) * 0.15;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 57: RAIN VOICE — until now the rain was silent: Weather.tsx
+// drew the particle field and shaped the fog, and the only weather
+// sound in the game was thunder. This is the wind voice's sibling:
+// one looped noise buffer through a lowpass, started once, whose
+// gain follows G.rainAmt — the exact value that drives the
+// particles — so the sound builds and dies with the rain you see.
+// Indoors it ducks to a muffled patter (×0.3): you hear the rain on
+// the roof, not in the room. Weather.tsx calls it every frame.
+// ---------------------------------------------------------------------------
+let rainSrc: AudioBufferSourceNode | null = null; let rainFilter: BiquadFilterNode | null = null; let rainGain: GainNode | null = null;
+export function rainVoice(amt: number, indoors: boolean) {
+  const a = ac(); if (!a) return;
+  const target = !muted && amt > 0.02 ? Math.pow(Math.min(1, amt), 1.25) * 0.13 * (indoors ? 0.3 : 1) : 0;
+  if (target <= 0) { if (rainGain) rainGain.gain.value = 0; return; }
+  if (!rainSrc || !rainFilter || !rainGain) {
+    const len = a.sampleRate * 2;
+    const buf = a.createBuffer(1, len, a.sampleRate);
+    const d = buf.getChannelData(0);
+    let v = 0;
+    for (let i = 0; i < len; i++) { v = v * 0.55 + (Math.random() * 2 - 1) * 0.45; d[i] = v; } // softened wash, less hiss than white noise
+    const src = a.createBufferSource(); src.buffer = buf; src.loop = true;
+    const f = a.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = 1500;
+    const g = a.createGain(); g.gain.value = 0;
+    src.connect(f); f.connect(g); g.connect(masterOut(a)); src.start();
+    rainSrc = src; rainFilter = f; rainGain = g;
+  }
+  rainGain.gain.value = target;
 }

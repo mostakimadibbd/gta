@@ -27,7 +27,7 @@ import { eastmereState } from "../game/eastmere";
 import { G } from "../game/store";
 import CarBody from "./CarBody";
 import { buildHumanoid, animateHumanoid, type HumanoidRig } from "../humanoid";
-import { glowTexture } from "../textures";
+import { glowTexture, scaledBoxUV } from "../textures";
 
 // ---- district data -------------------------------------------------
 const BLOCKERS: Blocker[] = [
@@ -84,6 +84,7 @@ function facadeTexture(): THREE.Texture {
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; // Phase 54: UV tiling (scaledBoxUV)
   return tex;
 }
 function signTexture(text: string, fg: string, bg: string): THREE.Texture {
@@ -118,6 +119,10 @@ function petraLabelTexture(): THREE.CanvasTexture {
 
 export default function EastmereWorld({ night }: { night: number }) {
   const facade = useMemo(facadeTexture, []);
+  // Phase 54: constant-world-size window tiling + per-building phase
+  // (see textures.ts scaledBoxUV) — no more identical stretched grids
+  const buildingGeos = useMemo(() => BUILDINGS.map((b, i) =>
+    scaledBoxUV(new THREE.BoxGeometry(b.w, b.h, b.d), b.w, b.h, b.d, 8.4, 16.8, i + 201)), []);
   const dinerSign = useMemo(() => signTexture("EASTMERE DINER", "#ffcf7d", "#17323e"), []);
   const dinerHours = useMemo(() => signTexture("OPEN 06:00 – 23:00", "#e8ecef", "#3d2f1d"), []);
   const welcomeSign = useMemo(() => signTexture("EASTMERE", "#ffcf7d", "#17323e"), []);
@@ -209,8 +214,7 @@ export default function EastmereWorld({ night }: { night: number }) {
       </group>
       {/* buildings */}
       {BUILDINGS.map((b, i) => (
-        <mesh key={i} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
-          <boxGeometry args={[b.w, b.h, b.d]} />
+        <mesh key={i} geometry={buildingGeos[i]} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
           <meshStandardMaterial map={facade} color={b.color} roughness={0.85} />
         </mesh>
       ))}

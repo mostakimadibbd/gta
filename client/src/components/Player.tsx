@@ -14,6 +14,7 @@ import { LOOK } from "../game/phase9";
 import { ESCORT } from "../game/escort";
 import { seedRagdoll, stepRagdoll, poseRigFromRagdoll, type RagdollState } from "../game/ragdoll";
 import { padKeys, padMove } from "../game/gamepad";
+import { MELEE, requestDodge } from "../game/melee"; // Phase 53: dodge numbers + the shared dodge-request funnel
 import { SIM_STEP, SIM_MAX_SUBSTEPS } from "../game/perf";
 import { touchMove } from "../game/touch";
 import { BIKE_POSE } from "../game/bikepose";
@@ -90,6 +91,10 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
   const intensity = useRef(0);
   // ---- Phase 6: vault state + surrender (hold B) tracking ----
   const vault = useRef<{ t: number; dur: number; fx: number; fz: number; tx: number; tz: number } | null>(null);
+  // Phase 53: the dodge step — the vault's lerp-flight shape, shorter
+  // and flatter — plus the last consumed dodge-request stamp
+  const dodge = useRef<{ t: number; dur: number; fx: number; fz: number; tx: number; tz: number } | null>(null);
+  const dodgeReqSeen = useRef(-9);
   // ---- Phase 7: swim dive entry + idle-variation timer ----
   const dive = useRef<{ t: number; dur: number; fx: number; fz: number; tx: number; tz: number } | null>(null);
   const idleT = useRef(0);
@@ -127,6 +132,9 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
       }
       // Phase 6 surrender: hold B on foot (in a car B stays the horn)
       if (key === "b" && !event.repeat && !G.driving) { bHeldAt.current = performance.now() / 1000; surrendered.current = false; }
+      // Phase 53: K is the keyboard dodge (pad R3, middle-click and
+      // the touch DODGE button call the same requestDodge())
+      if (key === "k" && !event.repeat) requestDodge();
     };
     const onKeyUp = (event: KeyboardEvent) => {
       keys.current.delete(tokenFor(event));
@@ -411,6 +419,34 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
         } else if (G.hold?.label.startsWith("Surrendering")) G.hold = null;
       }
 
+      // ---- Phase 53: dodge requests (K / pad R3 / middle-click /
+      // touch DODGE all funnel through G.dodgeReqAt). Consumed
+      // here, on foot, grounded, not mid-flight: the step goes
+      // toward the live movement input (or facing when standing),
+      // costs stamina from game/melee.ts, and grants its i-frames
+      // through G.dodgeUntil — the number a brawler's swing checks
+      // before it connects. A request with nowhere legal to land
+      // (wall at every fraction) is dropped WITHOUT the cost. ----
+      if (!dodge.current && G.dodgeReqAt > dodgeReqSeen.current) {
+        dodgeReqSeen.current = G.dodgeReqAt;
+        if (grounded.current && !swimmingNow && !dive.current && !vault.current && !G.sitting && !G.exhausted && G.stamina > 4) {
+          let dx: number, dz: number;
+          if (movement.lengthSq() > 0.001) { const l = Math.hypot(movement.x, movement.z); dx = movement.x / l; dz = movement.z / l; }
+          else { const h = root.current.rotation.y; dx = Math.sin(h); dz = Math.cos(h); }
+          const fx0 = positionRef.current.x, fz0 = positionRef.current.z;
+          for (const frac of [1, 0.6, 0.3]) {
+            const tx = fx0 + dx * MELEE.dodgeDist * frac, tz = fz0 + dz * MELEE.dodgeDist * frac;
+            if (!canStand(tx, tz)) continue;
+            dodge.current = { t: 0, dur: MELEE.dodgeDurS, fx: fx0, fz: fz0, tx, tz };
+            G.stamina = Math.max(0, G.stamina - MELEE.dodgeCost);
+            G.dodgeT = tNow;
+            G.dodgeUntil = G.timeS + MELEE.dodgeIframeS;
+            root.current.rotation.y = Math.atan2(dx, dz);
+            sfx.dodge();
+            break;
+          }
+        }
+      }
       // ---- Phase 7 dive: an arc off the edge into deep water ----
       if (dive.current) {
         const v = dive.current;
@@ -432,6 +468,16 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
         positionRef.current.y = Math.sin(p * Math.PI) * 0.85;
         if (p >= 1) { vault.current = null; positionRef.current.y = 0; grounded.current = true; sfx.land(); }
         moving = true;
+      // ---- Phase 53: the dodge step itself — eased lerp, no arc ----
+      } else if (dodge.current) {
+        const v = dodge.current;
+        v.t += dt;
+        const p = Math.min(1, v.t / v.dur);
+        const e = 1 - (1 - p) * (1 - p);
+        positionRef.current.x = v.fx + (v.tx - v.fx) * e;
+        positionRef.current.z = v.fz + (v.tz - v.fz) * e;
+        if (p >= 1) dodge.current = null;
+        moving = true;
       } else if (movement.lengthSq() > 0) {
         moving = true;
         if (!analog) movement.normalize();
@@ -441,7 +487,7 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
         const limp = G.health < 25 && !swimmingNow; // A7: hurt = slow + hunched (pose below)
         const speed = swimmingNow
           ? swim.current.speed * swim.current.surge // C++ swim_step output (drag + surge baked in)
-          : (running ? 8 : 4.2) * (analog ? analog.mag : 1) * (G.crouched ? 0.45 : 1) * (limp ? 0.6 : 1) * (G.aiming ? 0.45 : 1);
+          : (running ? 8 : 4.2) * (analog ? analog.mag : 1) * (G.crouched ? 0.45 : 1) * (limp ? 0.6 : 1) * (G.aiming ? 0.45 : 1) * (G.blocking ? 0.5 : 1); // Phase 53: guard up = half pace
         // vault trigger: moving into a low spot's edge with Space held
         if (jumpRequested.current && grounded.current && !swimmingNow && !G.interior) {
           for (const s of VAULT_SPOTS) {
@@ -661,21 +707,44 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
         }
       } else {
         rig.lArm.rotation.z = 0; rig.rArm.rotation.z = 0; // reset jump spread
-        // punch swing (Combat sets G.punchT on click / J)
+        // punch swing (Combat sets G.punchT + G.punchKind/G.punchWin
+        // per move — Phase 53: each chain step poses differently)
         const pt = tNow - G.punchT;
-        if (G.weaponSel === "bat" && pt >= 0 && pt < 0.5) {
+        const pw = G.punchWin;
+        if (pt >= 0 && pt < pw && (G.punchKind === "bat" || G.punchKind === "batHeavy")) {
           // Phase 8 bat swing: two-handed overhead raise, then the chop —
-          // a longer, heavier arc than the fist (0.5 s window)
-          const s = Math.sin((pt / 0.5) * Math.PI);
-          const raise = Math.sin(Math.min(1, pt / 0.22) * Math.PI * 0.5);
-          rig.rArm.rotation.x = -2.75 * raise + 0.9 * Math.max(0, (pt - 0.22) / 0.28);
-          rig.lArm.rotation.x = -2.45 * raise + 0.8 * Math.max(0, (pt - 0.22) / 0.28);
+          // a longer, heavier arc than the fist (window from Combat)
+          const bt = (pt / pw) * 0.5; // rescale into the original 0.5 s maths
+          const s = Math.sin((bt / 0.5) * Math.PI);
+          const raise = Math.sin(Math.min(1, bt / 0.22) * Math.PI * 0.5);
+          rig.rArm.rotation.x = -2.75 * raise + 0.9 * Math.max(0, (bt - 0.22) / 0.28);
+          rig.lArm.rotation.x = -2.45 * raise + 0.8 * Math.max(0, (bt - 0.22) / 0.28);
           rig.rFore.rotation.x = -0.35 * s; rig.lFore.rotation.x = -0.3 * s;
           rig.torso.rotation.y = -0.35 * s;
-        } else if (pt >= 0 && pt < 0.3) {
-          const s = Math.sin((pt / 0.3) * Math.PI);
-          rig.rArm.rotation.x = -2.2 * s;
-          rig.rFore.rotation.x = -0.3 * s;
+        } else if (pt >= 0 && pt < pw) {
+          const s = Math.sin((pt / pw) * Math.PI);
+          if (G.punchKind === "light2") {
+            // chain step 2: the LEFT hook — mirrored jab, torso rolls in
+            rig.lArm.rotation.x = -2.1 * s;
+            rig.lFore.rotation.x = -0.55 * s;
+            rig.torso.rotation.y = 0.32 * s;
+          } else if (G.punchKind === "finisher") {
+            // chain step 3: the cross — full jab plus a committed twist
+            rig.rArm.rotation.x = -2.35 * s;
+            rig.rFore.rotation.x = -0.3 * s;
+            rig.torso.rotation.y = -0.42 * s;
+            rig.torso.rotation.x = 0.16 * s;
+          } else if (G.punchKind === "heavy") {
+            // the haymaker: a long readable wind-up, then the chop
+            const raise = Math.sin(Math.min(1, pt / (pw * 0.45)) * Math.PI * 0.5);
+            rig.rArm.rotation.x = -2.9 * raise + 1.1 * Math.max(0, (pt - pw * 0.45) / (pw * 0.55));
+            rig.rFore.rotation.x = -0.3 * s;
+            rig.torso.rotation.y = -0.4 * s;
+          } else {
+            // light1: the original jab
+            rig.rArm.rotation.x = -2.2 * s;
+            rig.rFore.rotation.x = -0.3 * s;
+          }
         }
       }
       // ---- Phase 7 pose layers: sitting + idle variations ----
@@ -722,6 +791,35 @@ export default function Player({ positionRef, rotationRef, driving, paused, pres
         rig.rArm.rotation.x = -1.45; rig.rFore.rotation.x = -0.08;
         rig.lArm.rotation.x = -1.18; rig.lFore.rotation.x = -0.38;
         rig.head.rotation.x = -0.06;
+      }
+      // ---- Phase 53 pose layers: guard, charge, hurt, dodge ----
+      if (G.blocking) {
+        // both forearms up in front of the face — the visible guard
+        // (after the aim layer: with a bat out, "aiming" IS blocking)
+        rig.rArm.rotation.x = -1.12; rig.rFore.rotation.x = -0.95;
+        rig.lArm.rotation.x = -1.02; rig.lFore.rotation.x = -1.05;
+        rig.torso.rotation.x += 0.1; rig.head.rotation.x += 0.08;
+      }
+      if (G.meleeCharging) {
+        // the heavy's wind-up, held while the press is held
+        rig.rArm.rotation.x = -2.85; rig.rFore.rotation.x = -0.25;
+        rig.torso.rotation.y = -0.3;
+      }
+      const ht = tNow - G.hurtT;
+      if (ht >= 0 && ht < 0.25) {
+        // a landed brawler swing: a short backward flinch
+        const s = Math.sin((ht / 0.25) * Math.PI);
+        rig.torso.rotation.x -= 0.2 * s;
+        rig.head.rotation.x -= 0.25 * s;
+      }
+      if (dodge.current) {
+        // the dodge lunge: pitched in, legs tucked under the step
+        const dp = Math.min(1, dodge.current.t / dodge.current.dur);
+        const dip = Math.sin(dp * Math.PI);
+        rig.torso.rotation.x += 0.5 * dip;
+        rig.lThigh.rotation.x -= 0.5 * dip; rig.rThigh.rotation.x -= 0.5 * dip;
+        rig.lShin.rotation.x += 0.6 * dip; rig.rShin.rotation.x += 0.6 * dip;
+        rig.lArm.rotation.z = 0.4 * dip; rig.rArm.rotation.z = -0.4 * dip;
       }
       const bustAmt = grounded.current
         ? Math.max(

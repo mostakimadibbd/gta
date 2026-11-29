@@ -9,6 +9,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { G, toast, nowS, bark, persistStoredCars } from "../game/store";
 import { isBind } from "../game/keybinds";
+import { isInteractiveTarget } from "../keyboard";
 import { pushPhoneMsg } from "../game/phone";
 import { sfx } from "../game/audio";
 import { GARAGE_EXT_DOOR, CLUB_EXT_DOOR, POLICE_EXT_DOOR, CLINIC_EXT_DOOR, RESTAURANT_EXT_DOOR, AIRPORT_DOOR, SHOWROOM_EXT_DOOR, CAFE_EXT_DOOR, GYM_EXT_DOOR, LOFT_EXT_DOOR, CLOTHING_EXT_DOOR, FARMHOUSE_EXT_DOOR, DINER_EXT_DOOR, SILO_EXT_DOOR, INTERIORS, MANSION_GATE, MANSION_PRICE, DEALER_CARS, CAR_MODELS, type InteriorKind } from "../world";
@@ -37,12 +38,16 @@ function signTexture(text: string, bg: string, fg: string, w = 512): THREE.Canva
 }
 
 /** Phase 43: THE POSTCARD WALL — the Northgate Loft's east wall
- * carries eight framed slots for the Sable Postcards. An unsold
+ * carries a framed slot for every Sable Postcard. An unsold
  * postcard is a dark empty frame; selling one (game/postcards.ts)
  * fills its slot with the print's colour, and the titled plaque
  * appears when the set completes. Local coords: it renders inside
  * the Loft group, on the +x wall facing into the room. Live state
- * rides the postcards-changed event (the clothing-changed pattern). */
+ * rides the postcards-changed event (the clothing-changed pattern).
+ * Phase 58: the set grew to thirteen — one row of eight no longer
+ * fits the wall, so the frames hang in two centred rows (the
+ * original eight above, the second desk below) and the plaque
+ * rides a little higher. */
 function PostcardWall() {
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -54,18 +59,23 @@ function PostcardWall() {
   const full = postcardSetComplete();
   return (
     <group position={[7.9, 0, 0]} rotation={[0, -Math.PI / 2, 0]}>
-      {POSTCARD_DEFS.map((d, i) => (
-        <group key={d.id} position={[-2.87 + i * 0.82, 1.8, 0]}>
-          <mesh castShadow><boxGeometry args={[0.68, 0.52, 0.05]} /><primitive object={WOOD} attach="material" /></mesh>
-          <mesh position={[0, 0, 0.035]}>
-            <planeGeometry args={[0.56, 0.4]} />
-            <meshStandardMaterial color={POSTCARDS.done[d.id] ? d.color : "#20262b"} roughness={0.7} emissive={POSTCARDS.done[d.id] ? d.color : "#000000"} emissiveIntensity={POSTCARDS.done[d.id] ? 0.25 : 0} />
-          </mesh>
-        </group>
-      ))}
+      {POSTCARD_DEFS.map((d, i) => {
+        const row = i < 8 ? 0 : 1;
+        const col = row === 0 ? i : i - 8;
+        const rowLen = row === 0 ? 8 : POSTCARD_DEFS.length - 8;
+        return (
+          <group key={d.id} position={[-(rowLen - 1) * 0.41 + col * 0.82, row === 0 ? 2.02 : 1.3, 0]}>
+            <mesh castShadow><boxGeometry args={[0.68, 0.52, 0.05]} /><primitive object={WOOD} attach="material" /></mesh>
+            <mesh position={[0, 0, 0.035]}>
+              <planeGeometry args={[0.56, 0.4]} />
+              <meshStandardMaterial color={POSTCARDS.done[d.id] ? d.color : "#20262b"} roughness={0.7} emissive={POSTCARDS.done[d.id] ? d.color : "#000000"} emissiveIntensity={POSTCARDS.done[d.id] ? 0.25 : 0} />
+            </mesh>
+          </group>
+        );
+      })}
       {full && (
-        <mesh position={[0, 2.5, 0]}>
-          <planeGeometry args={[3.4, 0.55]} />
+        <mesh position={[0, 2.62, 0]}>
+          <planeGeometry args={[3.4, 0.5]} />
           <meshStandardMaterial map={plaque} emissive="#ffffff" emissiveMap={plaque} emissiveIntensity={0.7} />
         </mesh>
       )}
@@ -313,8 +323,10 @@ export default function Interiors() {
   const srEDown = useRef(-1);
   const srIdx = useRef(0);
   useEffect(() => {
-    const down = (e: KeyboardEvent) => { if (isBind(e, "interact") && !e.repeat) srEDown.current = performance.now() / 1000; };
+    const down = (e: KeyboardEvent) => { if (isInteractiveTarget(e.target)) return; if (isBind(e, "interact") && !e.repeat) srEDown.current = performance.now() / 1000; };
     const up = (e: KeyboardEvent) => {
+      // Phase 52: typing is never a verb — an input keyup disarms only.
+      if (isInteractiveTarget(e.target)) { srEDown.current = -1; if (G.hold?.label.startsWith("Purchasing")) G.hold = null; return; }
       // Phase 15 playability: this keyup used to check the PHYSICAL
       // "e" key while its keydown twin used the interact BINDING —
       // with interact remapped, the showroom's tap-to-browse never
@@ -345,8 +357,10 @@ export default function Interiors() {
   const dnEDown = useRef(-1);
   const dnIdx = useRef(0);
   useEffect(() => {
-    const down = (e: KeyboardEvent) => { if (isBind(e, "interact") && !e.repeat) dnEDown.current = performance.now() / 1000; };
+    const down = (e: KeyboardEvent) => { if (isInteractiveTarget(e.target)) return; if (isBind(e, "interact") && !e.repeat) dnEDown.current = performance.now() / 1000; };
     const up = (e: KeyboardEvent) => {
+      // Phase 52: typing is never a verb — an input keyup disarms only.
+      if (isInteractiveTarget(e.target)) { dnEDown.current = -1; if (G.hold?.label.startsWith("Ordering")) G.hold = null; return; }
       if (!isBind(e, "interact")) return;
       const held = dnEDown.current > 0 ? performance.now() / 1000 - dnEDown.current : 9;
       dnEDown.current = -1;

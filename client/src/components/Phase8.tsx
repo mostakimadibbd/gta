@@ -9,6 +9,7 @@ import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { G, toast, bark, persistSkills, persistZoneRep } from "../game/store";
 import { isBind } from "../game/keybinds";
+import { isInteractiveTarget } from "../keyboard";
 import { J, jobStats, persistJobStats, isServiceCar, jobBusy } from "../game/jobs";
 import { ECO } from "../game/economy";
 import { INV, tickInvest, persistInvest } from "../game/invest";
@@ -45,9 +46,14 @@ export default function Phase8Systems() {
 
   useEffect(() => {
     const dn = (e: KeyboardEvent) => {
+      // Phase 52: typing in an input is never a verb (an "e" typed in
+      // chat at the clothing counter armed the buy clock before).
+      if (isInteractiveTarget(e.target)) return;
       if (isBind(e, "interact") && !e.repeat) { eDownAt.current = performance.now() / 1000; eHeld.current = true; }
     };
     const up = (e: KeyboardEvent) => {
+      // Phase 52: an input keyup disarms only — never tap-browses.
+      if (isInteractiveTarget(e.target)) { eDownAt.current = -1; eHeld.current = false; return; }
       if (isBind(e, "interact")) {
         // a short tap at the clothing counter = browse to the next piece
         if (atShop.current && eDownAt.current > 0 && performance.now() / 1000 - eDownAt.current < 0.35) {

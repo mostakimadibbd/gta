@@ -20,6 +20,7 @@ export interface NpcCar extends VehicleState {
   busRoute?: boolean; wp?: number; stopT?: number;
   cargoSwerve?: number; // Phase 17: lateral offset a Spilled Cargo event pushed this car into (decays at turns)
   hornPull?: number; hornSwerve?: number; // Phase 22: seconds left of a horn pull-over + its kerb-ward visual offset (decays in the traffic loop)
+  yieldT?: number; yieldSwerve?: number; // Phase 55: police yield — game-time until which an approaching patrol holds this car stopped + its kerb-ward visual offset (eased in the traffic loop, summed in syncMeshes)
   // ---- Phase 15: emergency dispatch state (svc units only) — set by
   // game/dispatch.ts, driven by the dedicated branch in GameSystems'
   // traffic loop; leg 0 = reach the turn intersection, leg 1 = final
@@ -35,7 +36,7 @@ export interface Ped {
   x: number; z: number; heading: number; speed: number; axis: "x" | "z"; dir: 1 | -1; side: number; color: string;
   fleeUntil: number; swing: number; zone: string; active: boolean; downUntil: number; area: "main" | "coral" | "north";
   // ---- Phase 6 NPC life: destinations, sit/phone/shelter modes ----
-  destX?: number; destZ?: number; mode?: "walk" | "sit" | "phone" | "shelter";
+  destX?: number; destZ?: number; mode?: "walk" | "sit" | "phone" | "shelter" | "watch";
   waitUntil?: number; hasDog?: boolean; flinchUntil?: number;
   // ---- Phase 8 NPC memory: this ped saw you offend / was robbed by you /
   // was helped by you. Witness memory lasts ~2 game-hours; a robbery is
@@ -48,8 +49,33 @@ export interface Ped {
   // while the ped is down (near-field only); consumed impact velocity
   // lives in its prev-points, so kvx/kvz are zeroed when it seeds ----
   rag?: import("./ragdoll").RagdollState | null;
+  // ---- Phase 53: FIGHTING — the brawler trait and brawl state.
+  // `brawler` is set at spawn for roughly every fifth local (the
+  // bearded subset of the outfit table): struck, they may stand and
+  // fight instead of running. The rest is the live brawl: the
+  // accumulated melee ledger (game/melee.ts), the stagger window,
+  // and the swing clock GameSystems steps and poses. ----
+  brawler?: boolean;
+  meleeDmg?: number; meleeHitAt?: number; // the ledger + when it last grew
+  staggerUntil?: number; // standing but reeling: no step, swing pose interrupted
+  brawlUntil?: number; // fighting the player until this game-time
+  swingAt?: number; swingHitAt?: number; nextSwingAt?: number; // wind-up start / resolve moment / next allowed swing
+  // ---- Phase 55: WORLD LIFE reactions — all timer/point fields on
+  // the pooled ped object (peds are never despawned, only
+  // deactivated by the density gate), so every reaction expires by
+  // the clock and nothing can leak. ----
+  handsUpUntil?: number; // drawn-weapon surrender: frozen, arms up, until this game-time
+  watchX?: number; watchZ?: number; watchPhone?: boolean; // "watch" mode: the incident point being gawked at + whether this gawker films it
+  missCd?: number; // near-miss jump-back cooldown (next game-time it may hop again)
 }
-export interface Cop extends VehicleState { active: boolean; lightPhase: number; pitch: number; roll: number; }
+export interface Cop extends VehicleState {
+  active: boolean; lightPhase: number; pitch: number; roll: number;
+  // ---- Phase 56: PIT state — game-times (G.timeS) until which this
+  // unit is mid PIT attempt / on PIT cooldown. Pooled-object timer
+  // fields like the Phase 55 reaction state: they expire by the
+  // clock and there is nothing to leak. ----
+  pitUntil?: number; pitCdUntil?: number;
+}
 export type WeatherKind = "Clear" | "Cloudy" | "Rain" | "Storm" | "Fog";
 export type CrimeKind = "steal" | "hit" | "ped" | "reckless" | "assault" | "shoot" | "theft" | "robbery";
 export interface StashItem { type: string; name: string; value: number; }
@@ -199,6 +225,18 @@ export const G = {
   fadeAt: 0, // nowS() of the last interior-door fade request (App overlay)
   eventNow: null as null | { kind: string; x: number; z: number; tipped?: boolean }, // live random event (B2)
   punchT: -9, // nowS() of the last punch (drives the arm-swing animation)
+  // ---- Phase 53: FIGHTING state (game/melee.ts holds the numbers) ----
+  punchKind: "light1" as "light1" | "light2" | "finisher" | "heavy" | "bat" | "batHeavy", // which swing punchT started (Player poses it)
+  punchWin: 0.3, // the swing pose's window in seconds (Player reads it with punchT)
+  meleeCharging: false, // a charged heavy is wound up (press held ≥ 0.30 s) — Player poses the raise
+  blocking: false, // guard held with fists/bat out (Combat maintains it every frame)
+  dodgeReqAt: -9, // performance-clock timestamp of the last dodge request (melee.requestDodge)
+  dodgeT: -9, // performance-clock start of the live dodge step (Player poses the dip)
+  dodgeUntil: -9, // game-time end of the dodge's melee i-frames (GameSystems' brawlers read it)
+  hurtT: -9, // performance-clock moment the player last took a melee hit (flinch pose)
+  hitmarkT: -9, // performance-clock moment of the last landed hit (App's hitmarker)
+  hitmarkDown: false, // that hit put a ped down (hitmarker burns amber, larger)
+  recoilKick: 0, // accumulated camera kick in radians — Combat adds per shot, CameraRig consumes + recovers it
   shotFx: { t: -9, mx: 0, mz: 0, hx: 0, hz: 0, hit: false }, // muzzle→hit fx
   promptText: "",
   promptWarn: false,
@@ -285,6 +323,22 @@ export const G = {
     // Phase 45 audio behaviour. Old saves pick it up via the
     // settings merge. ----
     ambientScore: true,
+    // ---- Phase 52: CONTROLS & CAMERA (Phone → Settings → Controls
+    // & camera). camSens scales EVERY look input (mouse orbit via
+    // OrbitControls.rotateSpeed, the drag-look cameras, the gamepad
+    // right stick) through game/perf.ts camSensFactor() — "normal"
+    // is exactly the pre-Phase-52 speed. camInvertY flips the
+    // vertical axis of the drag-look cameras (first-person, photo,
+    // free-aim) and the gamepad stick; the mouse ORBIT keeps its
+    // direction (OrbitControls has no invert switch — stated in
+    // the Settings tip, not hidden). haptics gates the impact /
+    // bust vibration (game/haptics.ts) — it only ever fires on
+    // coarse-pointer devices with navigator.vibrate, so On is a
+    // no-op on desktop. All defaults = pre-Phase-52 behaviour;
+    // old saves pick the fields up via the settings merge. ----
+    camSens: "normal" as "low" | "normal" | "high",
+    camInvertY: false,
+    haptics: true,
   },
   shakeAmp: 0, // current camera-shake amplitude (gated by settings.shake)
   bark: null as null | { who: string; text: string; at: number }, // ambient subtitle line (Phase 5)

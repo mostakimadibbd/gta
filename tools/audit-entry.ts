@@ -47,7 +47,8 @@
 //     bridge / moored-boat clearances, chart bounds) and the
 //     perched gulls' mooring posts (section 11)
 //   · Phase 43: the Sable Postcards (game/postcards.ts imported
-//     directly) — the set's shape (8 postcards, unique ids, fees in
+//     directly) — the set's shape (13 postcards since Phase 58's
+//     second desk, unique ids, fees in
 //     the $75–$150 band) and every fixed anchor pinned to the real
 //     world data it names: the bridge centre from BRIDGE, the club
 //     frontage against STATIC_BLOCKERS, the observatory against
@@ -716,10 +717,14 @@ for (const def of SLIDE_ROUNDS) {
 // and its fixed anchors, each pinned to the real data it names so
 // an anchor can never silently drift off its subject. (The pod and
 // air-support postcards are honestly anchorless: one moves, the
-// other is wherever the player stands.)
+// other is wherever the player stands. Phase 58: the five second-
+// desk postcards are anchorless for the same reason — their
+// subjects are live state (a yield window, a gawker crowd, a
+// surrender, a PIT, a fresh incident), not places — and the set
+// size pin grows to 13 with them named below.)
 // ================================================================
 {
-  if (POSTCARD_DEFS.length !== 8) findings.push(`PHASE43 postcard set has ${POSTCARD_DEFS.length} entries (want 8)`);
+  if (POSTCARD_DEFS.length !== 13) findings.push(`PHASE43 postcard set has ${POSTCARD_DEFS.length} entries (want 13)`);
   const ids = new Set(POSTCARD_DEFS.map((d) => d.id));
   if (ids.size !== POSTCARD_DEFS.length) findings.push("PHASE43 postcard ids are not unique");
   for (const d of POSTCARD_DEFS) {
@@ -748,7 +753,15 @@ for (const def of SLIDE_ROUNDS) {
     findings.push("PHASE43 no standable viewpoint 30u south of the hillside sign");
   if (anchorOf("the-pod") !== null) findings.push("PHASE43 the-pod must be anchorless (the pod moves)");
   if (anchorOf("air-support") !== null) findings.push("PHASE43 air-support must be anchorless (it orbits the player)");
-  console.log(`phase 43 postcards checked: ${POSTCARD_DEFS.length} postcards, anchors pinned to bridge / club / dome / breakwater / bay / sign`);
+  // Phase 58: the second desk — five live-state postcards, each of
+  // which must exist and must be anchorless (checked above for the
+  // fee band and id uniqueness with the rest of the set).
+  for (const id of ["the-yield", "the-gawkers", "hands-up", "the-nudge", "aftermath"]) {
+    const d = POSTCARD_DEFS.find((p) => p.id === id);
+    if (!d) findings.push(`PHASE58 postcard ${id} is missing from the set`);
+    else if (d.anchor !== null) findings.push(`PHASE58 postcard ${id} must be anchorless (its subject is live state, not a place)`);
+  }
+  console.log(`phase 43 postcards checked: ${POSTCARD_DEFS.length} postcards, anchors pinned to bridge / club / dome / breakwater / bay / sign; phase 58 second desk anchorless`);
 }
 
 // ================================================================

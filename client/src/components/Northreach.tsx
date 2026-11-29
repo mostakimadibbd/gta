@@ -32,7 +32,7 @@ import {
 } from "../game/northreachData";
 import CarBody from "./CarBody";
 import { buildHumanoid, animateHumanoid, type HumanoidRig } from "../humanoid";
-import { glowTexture } from "../textures";
+import { glowTexture, scaledBoxUV } from "../textures";
 
 // register into the world (colliders + road lines + loaded flag)
 registerStreamedDistrict("northreach", { blockers: NORTHREACH_BLOCKERS, roadX: NORTHREACH_ROADS.roadX, roadZ: NORTHREACH_ROADS.roadZ });
@@ -50,6 +50,7 @@ function facadeTexture(): THREE.Texture {
   }
   const tex = new THREE.CanvasTexture(cv);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping; // Phase 54: UV tiling (scaledBoxUV)
   return tex;
 }
 function signTexture(text: string, fg: string, bg: string): THREE.Texture {
@@ -67,6 +68,10 @@ interface WalkerState { rig: HumanoidRig; x: number; z: number; heading: number;
 
 export default function NorthreachWorld({ night }: { night: number }) {
   const facade = useMemo(facadeTexture, []);
+  // Phase 54: constant-world-size window tiling + per-building phase
+  // (see textures.ts scaledBoxUV) — no more identical stretched grids
+  const buildingGeos = useMemo(() => NORTHREACH_BUILDINGS.map((b, i) =>
+    scaledBoxUV(new THREE.BoxGeometry(b.w, b.h, b.d), b.w, b.h, b.d, 8.4, 16.8, i + 401)), []);
   const welcomeSign = useMemo(() => signTexture("NORTHREACH", "#ffcf7d", "#1d2f26"), []);
   const viewpointSign = useMemo(() => signTexture("NORTHREACH POINT", "#e8ecef", "#3d2f1d"), []);
   const teaSign = useMemo(() => signTexture("CLIFF TEA HOUSE", "#ffcf7d", "#3d2f1d"), []);
@@ -141,8 +146,7 @@ export default function NorthreachWorld({ night }: { night: number }) {
       </group>
       {/* buildings */}
       {NORTHREACH_BUILDINGS.map((b, i) => (
-        <mesh key={i} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
-          <boxGeometry args={[b.w, b.h, b.d]} />
+        <mesh key={i} geometry={buildingGeos[i]} position={[b.x, b.h / 2, b.z]} castShadow receiveShadow>
           <meshStandardMaterial map={facade} color={b.color} roughness={0.85} />
         </mesh>
       ))}

@@ -14,7 +14,7 @@ import * as THREE from "three";
 import { G } from "../game/store";
 import { WEATHER_META, rollWeather } from "../game/weather";
 import { viewFogScale } from "../game/perf";
-import { sfx } from "../game/audio";
+import { sfx, rainVoice } from "../game/audio";
 import { groundYAt, buildings, STREAMED_DISTRICTS } from "../world";
 import { currentSeason } from "../game/season";
 import type { GameTheme } from "../themes";
@@ -164,6 +164,10 @@ export default function Weather({ paused, theme }: { paused: boolean; theme: Gam
     // just under two. Road gloss, puddles and grip read roadWet.
     if (G.rainAmt > G.roadWet) G.roadWet = Math.min(G.rainAmt, G.roadWet + dt * 0.3);
     else G.roadWet = Math.max(G.rainAmt, G.roadWet - dt / 150);
+    // ---- Phase 57: the rain is AUDIBLE — rainVoice's gain follows
+    // the same rainAmt that drives the particle field below, and
+    // ducks to a muffled patter while the player is indoors. ----
+    rainVoice(G.rainAmt, !!G.interior);
     // ---- fog shaping (theme owns base distances; weather scales them) ----
     if (scene.fog instanceof THREE.Fog) {
       // Phase 16: the view-distance lever scales both fog distances

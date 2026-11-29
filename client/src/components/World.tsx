@@ -8,7 +8,7 @@ import {
   asphaltTexture, asphaltTextureH, concreteTexture, concreteTextureH,
   facadeTexture, brickTexture, containerTexture, streetSignTexture, neonSignTexture,
   grassTexture, sandTexture, palmFrondTexture, glowTexture, cloudTexture,
-  arrowTexture, oilTexture,
+  arrowTexture, oilTexture, foliageTexture, scaledBoxUV,
   asphaltNormal, concreteNormal, facadeNormal, brickNormal, sandNormal, grassNormal,
   asphaltRoughness, concreteRoughness,
   plasterTexture, plasterNormal, sidewalkTileTexture, sidewalkTileNormal,
@@ -171,21 +171,25 @@ function TreeSet() {
       m.setPosition(x, 0, z);
       return m.multiply(new THREE.Matrix4().makeTranslation(lx, ly, lz));
     };
-    const mk = (geo: THREE.BufferGeometry, color: string, rough: number, mats: THREE.Matrix4[]) => {
-      const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color, roughness: rough }), Math.max(1, mats.length));
+    const mk = (geo: THREE.BufferGeometry, color: string, rough: number, mats: THREE.Matrix4[], map?: THREE.Texture) => {
+      // Phase 54: foliage meshes wear the clustered leaf-noise map —
+      // the season tint still rides material.color (× map), but the
+      // cones/blobs stop reading as flat-shaded toys.
+      const im = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color, roughness: rough, map }), Math.max(1, mats.length));
       im.count = mats.length;
       mats.forEach((m, i) => im.setMatrixAt(i, m));
       im.instanceMatrix.needsUpdate = true; im.frustumCulled = false; im.castShadow = true;
       return im;
     };
     const bushTrees = trees.filter((t) => bushAt(t.x, t.z));
+    const fol = foliageTexture();
     const meshes = [
       mk(new THREE.CylinderGeometry(0.13, 0.22, 1.7, 7), "#5f4630", 0.95, trees.map((t) => compose(t.x, t.z, t.scale, 0, 0.85, 0))),
-      mk(new THREE.ConeGeometry(1.12, 2.2, 9), "#1f5c3d", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 1), 2.0, j(t.x, t.z, 2)))),
-      mk(new THREE.ConeGeometry(0.88, 1.9, 9), "#276e47", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 3), 2.85, j(t.x, t.z, 4)))),
-      mk(new THREE.ConeGeometry(0.6, 1.55, 9), "#2f7d4f", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 5), 3.6, j(t.x, t.z, 6)))),
-      mk(new THREE.IcosahedronGeometry(0.55, 1), "#24513a", 0.95, bushTrees.map((t) => compose(t.x, t.z, t.scale, 0.85, 0.42, 0.5))),
-      mk(new THREE.IcosahedronGeometry(0.44, 1), "#2c5f42", 0.95, bushTrees.map((t) => compose(t.x, t.z, t.scale, -0.7, 0.34, -0.55))),
+      mk(new THREE.ConeGeometry(1.12, 2.2, 9), "#1f5c3d", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 1), 2.0, j(t.x, t.z, 2))), fol),
+      mk(new THREE.ConeGeometry(0.88, 1.9, 9), "#276e47", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 3), 2.85, j(t.x, t.z, 4))), fol),
+      mk(new THREE.ConeGeometry(0.6, 1.55, 9), "#2f7d4f", 0.9, trees.map((t) => compose(t.x, t.z, t.scale, j(t.x, t.z, 5), 3.6, j(t.x, t.z, 6))), fol),
+      mk(new THREE.IcosahedronGeometry(0.55, 1), "#24513a", 0.95, bushTrees.map((t) => compose(t.x, t.z, t.scale, 0.85, 0.42, 0.5)), fol),
+      mk(new THREE.IcosahedronGeometry(0.44, 1), "#2c5f42", 0.95, bushTrees.map((t) => compose(t.x, t.z, t.scale, -0.7, 0.34, -0.55)), fol),
     ];
     // Phase 13: register the foliage materials (indices 1..5) for the
     // seasonal re-tint; the trunk (0) keeps its bark colour all year
@@ -194,6 +198,23 @@ function TreeSet() {
     return meshes;
   }, []);
   return (<>{set.map((im, i) => <primitive key={i} object={im} />)}</>);
+}
+
+// Phase 54: Northgate villa walls + hedge materials — plaster canvas
+// and leaf-noise instead of flat colour (module-lazy like frondMat;
+// the villas live in their own component, away from the main
+// building material cache).
+let _villaMats: THREE.MeshStandardMaterial[] | null = null;
+function villaMats(): THREE.MeshStandardMaterial[] {
+  if (!_villaMats) _villaMats = ["#e6ddcb", "#dccdb4"].map((color) => new THREE.MeshStandardMaterial({
+    color, map: plasterTexture(), normalMap: plasterNormal(), normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.88,
+  }));
+  return _villaMats;
+}
+let _hedgeMat: THREE.MeshStandardMaterial | null = null;
+function hedgeMat(): THREE.MeshStandardMaterial {
+  if (!_hedgeMat) _hedgeMat = new THREE.MeshStandardMaterial({ color: "#44603a", map: foliageTexture(), roughness: 1 });
+  return _hedgeMat;
 }
 
 // shared frond material (canvas palm-leaf alpha texture, double-sided)
@@ -380,11 +401,11 @@ function NorthgateGroup({ night }: { night: number }) {
       {NORTH_MANSIONS.map((m, i) => (
         <group key={i} position={[m.x, 0, m.z]}>
           <mesh position={[0, 0.15, 6.4]} receiveShadow><boxGeometry args={[7, 0.3, 5.5]} /><meshStandardMaterial color="#8f8a80" roughness={0.9} /></mesh>
-          <mesh position={[0, 1.8, 0]} castShadow receiveShadow><boxGeometry args={[9.6, 3.6, 7.6]} /><meshStandardMaterial color={i % 2 ? "#e6ddcb" : "#dccdb4"} roughness={0.85} /></mesh>
+          <mesh position={[0, 1.8, 0]} castShadow receiveShadow><boxGeometry args={[9.6, 3.6, 7.6]} /><primitive object={villaMats()[i % 2]} attach="material" /></mesh>
           <mesh position={[0, 4.9, 0]} rotation={[0, Math.PI / 4, 0]} castShadow><coneGeometry args={[7.4, 2.6, 4]} /><meshStandardMaterial color="#7a4a38" roughness={0.9} flatShading /></mesh>
           <mesh position={[0, 1.5, 3.85]}><boxGeometry args={[5.4, 3, 0.08]} /><meshStandardMaterial color="#2c3844" roughness={0.25} metalness={0.3} emissive="#ffca7a" emissiveIntensity={night * 0.3} /></mesh>
           {[-5.6, 5.6].map((hx) => (
-            <mesh key={hx} position={[hx, 0.55, 5.2]} castShadow><boxGeometry args={[1.6, 1.1, 1]} /><meshStandardMaterial color="#44603a" roughness={1} /></mesh>
+            <mesh key={hx} position={[hx, 0.55, 5.2]} castShadow><boxGeometry args={[1.6, 1.1, 1]} /><primitive object={hedgeMat()} attach="material" /></mesh>
           ))}
           {[-3.4, 3.4].map((gx) => (
             <mesh key={gx} position={[gx, 1, 6.6]} castShadow><boxGeometry args={[0.4, 2, 0.4]} /><meshStandardMaterial color="#cfc8b8" roughness={0.8} /></mesh>
@@ -926,7 +947,7 @@ export default function World({ theme, night, quality, stage, reflFx }: { theme:
       bins: buildInstanced(new THREE.CylinderGeometry(0.34, 0.3, 0.84, 10), new THREE.MeshStandardMaterial({ color: "#2c4a3a", roughness: 0.7, metalness: 0.3 }), bins),
       mails: buildInstanced(new THREE.BoxGeometry(0.62, 1, 0.5), new THREE.MeshStandardMaterial({ color: "#274b8f", roughness: 0.5, metalness: 0.3 }), mails),
       planters: buildInstanced(new THREE.BoxGeometry(1.5, 0.55, 0.65), new THREE.MeshStandardMaterial({ color: "#5d4a38", roughness: 0.9 }), planters),
-      planterBush: buildInstanced(new THREE.IcosahedronGeometry(0.48, 1), new THREE.MeshStandardMaterial({ color: "#2c5f42", roughness: 0.95 }), planterBush),
+      planterBush: buildInstanced(new THREE.IcosahedronGeometry(0.48, 1), new THREE.MeshStandardMaterial({ color: "#2c5f42", roughness: 0.95, map: foliageTexture() }), planterBush),
       cones: buildInstanced(new THREE.ConeGeometry(0.22, 0.62, 9), new THREE.MeshStandardMaterial({ color: "#e86a17", roughness: 0.6 }), cones),
     };
   }, []);
@@ -983,6 +1004,58 @@ export default function World({ theme, night, quality, stage, reflFx }: { theme:
       return m;
     });
   }, [quality]);
+  // ---- Phase 54: per-building UV-scaled geometries. The wall box
+  // and the window shell used to map their textures 0..1 across
+  // every face, so a 34 m tower and an 8 m block wore the SAME
+  // window grid stretched to fit — identical lit-pane pattern on
+  // every building, panes metres wide on small blocks and stretched
+  // thin on towers. Now both geometries tile at constant world size
+  // with a per-building phase offset (textures.ts scaledBoxUV):
+  // window panes hold ≈1.5 u × 1.35 u at any building size and every
+  // building shows a different slice of the day/night window
+  // pattern; wall textures repeat horizontally at the same rhythm
+  // (brick fully tiles — its base grime is faint — while the
+  // facade/plaster/corrugated canvases keep V at 0..1 so their
+  // vertical sun/grime gradient stays anchored to the base).
+  // Geometry-only: same materials, same textures, same draw calls.
+  const buildingGeos = useMemo(() => buildings.map((b, i) => {
+    const kind = b.glass ? "glass"
+      : b.district === "Coral Shores" ? "plaster"
+      : b.district === "The Docks" ? "corrugated"
+      : b.height < 15 ? "brick" : "facade";
+    const wallTile = kind === "brick" ? 4.5 : 9;
+    return {
+      wall: scaledBoxUV(new THREE.BoxGeometry(b.width, b.height, b.depth),
+        b.width, b.height, b.depth, wallTile, kind === "brick" ? 4.5 : b.height, i + 1),
+      win: scaledBoxUV(new THREE.BoxGeometry(b.width + 0.06, b.height * 0.92, b.depth + 0.06),
+        b.width + 0.06, b.height * 0.92, b.depth + 0.06, 9, 16.2, i + 101),
+    };
+  }), []);
+  // ---- Phase 54: suburb house walls wear the plaster photograph/
+  // canvas (tinted per house) instead of a flat colour, and the lawn
+  // slab wears real grass instead of a flat green board.
+  const houseMats = useMemo(() => {
+    const useCc0 = gates.cc0(quality);
+    const px = gates.cc0Px(quality);
+    const cache = new Map<string, THREE.MeshStandardMaterial>();
+    return houses.map((h) => {
+      let m = cache.get(h.color);
+      if (!m) {
+        m = new THREE.MeshStandardMaterial({
+          color: h.color, roughness: 0.92,
+          map: useCc0 ? cc0Texture("plaster", "diff", px) : plasterTexture(),
+          normalMap: useCc0 ? cc0Texture("plaster", "nor", px) : plasterNormal(),
+          normalScale: new THREE.Vector2(0.4, 0.4),
+        });
+        cache.set(h.color, m);
+      }
+      return m;
+    });
+  }, [quality]);
+  const lawnMat = useMemo(() => {
+    const t = grassTexture().clone(); t.repeat.set(1.5, 1.5); t.needsUpdate = true;
+    return new THREE.MeshStandardMaterial({ map: t, color: "#a4c184", roughness: 1 });
+  }, []);
   // Coral Shores tiled sidewalks (Step 4a) — pale paving tiles, distinct
   // from Port Sable's poured concrete.
   const coralWalkMat = useMemo(() => {
@@ -1388,12 +1461,10 @@ export default function World({ theme, night, quality, stage, reflFx }: { theme:
         const fOff = faceX ? b.width / 2 : b.depth / 2;
         return (
         <group key={i} position={[b.x, 0, b.z]}>
-          <mesh position={[0, b.height / 2, 0]} castShadow receiveShadow>
-            <boxGeometry args={[b.width, b.height, b.depth]} />
+          <mesh geometry={buildingGeos[i].wall} position={[0, b.height / 2, 0]} castShadow receiveShadow>
             <primitive object={buildingMats[i]} attach="material" />
           </mesh>
-          <mesh position={[0, b.height / 2, 0]}>
-            <boxGeometry args={[b.width + 0.06, b.height * 0.92, b.depth + 0.06]} />
+          <mesh geometry={buildingGeos[i].win} position={[0, b.height / 2, 0]}>
             <primitive object={winMat} attach="material" />
           </mesh>
           {/* darker ground-floor shopfront band — breaks the flat cube */}
@@ -1467,9 +1538,9 @@ export default function World({ theme, night, quality, stage, reflFx }: { theme:
       {/* suburb houses */}
       {houses.map((h, i) => (
         <group key={i} position={[h.x, 0, h.z]} rotation={[0, h.rot, 0]}>
-          <mesh position={[0, 0.03, 0]} receiveShadow><boxGeometry args={[10, 0.07, 11]} /><meshStandardMaterial color="#69a357" /></mesh>
+          <mesh position={[0, 0.03, 0]} receiveShadow><boxGeometry args={[10, 0.07, 11]} /><primitive object={lawnMat} attach="material" /></mesh>
           <mesh position={[1.4, 0.06, 4.6]} receiveShadow><boxGeometry args={[2.6, 0.06, 4.6]} /><primitive object={mats.concreteV} attach="material" /></mesh>
-          <mesh position={[0, 1.45, 0]} castShadow receiveShadow><boxGeometry args={[5.4, 2.9, 4.6]} /><meshStandardMaterial color={h.color} roughness={0.9} /></mesh>
+          <mesh position={[0, 1.45, 0]} castShadow receiveShadow><boxGeometry args={[5.4, 2.9, 4.6]} /><primitive object={houseMats[i]} attach="material" /></mesh>
           <mesh position={[0, 3.75, 0]} rotation={[0, Math.PI / 4, 0]} castShadow><coneGeometry args={[4.4, 1.8, 4]} /><meshStandardMaterial color={h.roof} flatShading /></mesh>
           <mesh position={[0, 1.05, 2.32]}><boxGeometry args={[0.95, 2, 0.06]} /><meshStandardMaterial color="#4a3826" /></mesh>
           <mesh position={[-1.7, 1.7, 2.32]}><boxGeometry args={[1.1, 0.9, 0.05]} /><meshStandardMaterial color="#ffe9a8" emissive="#ffca7a" emissiveIntensity={0.15 + night * 1.1} /></mesh>

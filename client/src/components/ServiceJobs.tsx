@@ -43,6 +43,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
 import { G, bark } from "../game/store";
+import { isInteractiveTarget } from "../keyboard";
 import {
   J, jobBusy, jobStats, persistJobStats,
   startMedShift, startFireShift, medDispatchPatient, fireDispatch,
@@ -104,7 +105,9 @@ export default function ServiceJobs() {
   // The channel keys are tracked locally (Vehicle's break-in does
   // the same): keydown/keyup on the interact bind.
   useEffect(() => {
-    const dn = (e: KeyboardEvent) => { if (isBind(e, "interact")) eHeld.current = true; };
+    // Phase 52: a keydown inside an input never arms the channel
+    // (the keyup twin only ever clears eHeld — safe unguarded).
+    const dn = (e: KeyboardEvent) => { if (isInteractiveTarget(e.target)) return; if (isBind(e, "interact")) eHeld.current = true; };
     const up = (e: KeyboardEvent) => { if (isBind(e, "interact")) eHeld.current = false; };
     window.addEventListener("keydown", dn);
     window.addEventListener("keyup", up);

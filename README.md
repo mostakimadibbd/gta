@@ -13,8 +13,8 @@ corrupt harbour boss's debt ledger.
 > It is not affiliated with Rockstar Games and contains no GTA assets,
 > names, map, story or audio.
 
-> **v3.0 — Complete Edition.** The start screen carries the stamp, and
-> this is the full version: the six-chapter story plus every side arc
+> **v3.1 — Feel & Life Edition.** The start screen carries the stamp,
+> and this is the full version: the six-chapter story plus every side arc
 > (Lina's Line, Voss's File, the Harbour Heist, After the Fall, the
 > Meridian Pair, the Harbour Wire, the Ledger Line, the Quiet Harbour)
 > and the endgame empire chain, **The Harbour Crown**. Three streamed
@@ -25,10 +25,18 @@ corrupt harbour boss's debt ledger.
 > championship, harbour wildlife, photo postcards, day events (a boat
 > regatta, a street market), a dynamic procedural score, assists &
 > accessibility settings, and optional session multiplayer with names,
-> chat and room codes. The final blueprint ledger, recounted line by
-> line for this release: **104 ✅ · 8 🟡 · 0 ⬜ over 112 topics** —
+> chat and room codes. v3.1 adds the 3-day build (Phases 51–59):
+> driving feel with per-kind tyre character and an RPM engine voice,
+> completed controls on every input path, a melee system with
+> brawlers who fight back, buildings freed from one shared window
+> pattern, a city that reacts (traffic yields and panics, pedestrians
+> surrender and film), coordinated pursuits — and a helicopter whose
+> spot needs open sky again — positional sound, clean-cab taxi
+> streaks and five new postcards, closed by a zero-defect regression
+> marathon. The final blueprint ledger, recounted line by line for
+> this release: **107 ✅ · 8 🟡 · 0 ⬜ over 115 topics** —
 > every 🟡 carries its honest reason in `docs/BLUEPRINT.md`, and
-> `docs/RELEASE_3_0.md` is the release note. Everything is procedural;
+> `docs/RELEASE_3_1.md` is the release note. Everything is procedural;
 > see **Honest limits** below for exactly what that means.
 
 ## Play it
@@ -375,6 +383,185 @@ corrupt harbour boss's debt ledger.
   clipped boats rounding Westbrook and Coral Shores — now per-side
   bounds with open-sea margin, suite still 32/32). Ledger
   unchanged: **86 ✅ · 7 🟡 · 0 ⬜** (the side-storyline line grows).
+- **Phase 54 — "Realism Visuals"** — **The flat-city
+  pass** (3-day build, Phase 4). Every building used to
+  wear the same window grid stretched to fit — same
+  panes, same lit rooms, on a cottage and a tower
+  alike. Building geometry now tiles its textures at
+  constant world size with a per-building offset:
+  panes hold ≈1.5 m at any height and every facade
+  shows a different slice of the day/night pattern,
+  in the main city and all three streamed districts.
+  Suburb and villa walls wear plaster instead of flat
+  colour, lawns wear grass, and the pines, bushes and
+  hedges wear a clustered leaf texture under their
+  seasonal tints. Geometry-only — no new materials or
+  draw calls, no tier pays more. The audit also fixed
+  Phase 53's bloom surviving a weapon switch. Ledger
+  unchanged: **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 55 — "World Life Realism"** — **The city
+  reacts like a city** (3-day build, Phase 5). A new
+  incident record (the horn system's pattern) lets the
+  street answer loud events: traffic panics from
+  gunfire (fleeing, with a startle jink — still braking
+  for you, never driving through anyone), brakes and
+  rubbernecks at fresh crashes, and pulls over —
+  stopped, eased to the kerb — when a patrol car
+  closes from behind. Peds freeze hands-up or run
+  from a drawn weapon (aiming stretches it), jump
+  back from near-miss cars, and a few stop to gawk at
+  crashes and brawls, half of them filming on their
+  phones. Crowds murmur procedurally when you stand
+  among them (atmosphere, not voice acting). No
+  reaction adds crime or heat — events still flow
+  through the one addCrime path at their source. The
+  audit of Phase 54 found no defects (the UV, foliage,
+  bloom and district-wrap checks all verified in
+  code). Ledger unchanged: **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 56 — "Police & Pursuit Depth"** — **The
+  chase is the game** (3-day build, Phase 6). Pursuit
+  units gain roles: at 3★+ the second car runs a
+  **rolling block** ahead of your heading; at 4★+ a
+  chaser on your rear quarter attempts a **PIT** —
+  it steers in and the ordinary collision physics
+  delivers the shove (nothing scripted, nothing
+  teleported). On foot at 2★+, a patrol car that
+  pulls up near you puts an **officer** out: he
+  chases through the alleys (faster than your walk,
+  slower than your sprint), grabs at arm's reach,
+  and **tackles** sprinters with a committed lunge
+  you can sidestep or dodge — a connect jumps the
+  bust meter, a whiff puts him on the ground. Break
+  sight and the search now **fans out** on a widening
+  spiral around your last-known position. And the
+  round's fairness fix: the 4★+ helicopter used to
+  pin you forever — no star could ever drop by
+  hiding and the Fixer could never take your call.
+  Its spot now needs sky: crouch in cover or step
+  indoors and the thread breaks like any other
+  line-of-sight. The full star ladder is tabulated
+  in the BLUEPRINT (§4). The audit of Phase 55 fixed
+  two reaction bugs (a surrendering brawler's pose
+  surviving into a fight; gawkers re-booked by
+  chained incidents). Ledger unchanged:
+  **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 60 — "v3.1 Finale"** — **The 3-day
+  build closes** (3-day build, Phase 10).
+  Version 3.1.0 on every surface (client,
+  desktop shell, Python service), the start
+  screen stamped **v3.1 — Feel & Life
+  Edition**, and Phone → Settings → About &
+  credits gains the plain-language summary
+  of Phases 51–59. Part A verified Phase 59's
+  marathon against the tree itself: the
+  physics hashes reproduce exactly, no game
+  code changed after Phase 58, and three of
+  its citations check out at their sites.
+  The final recount of the blueprint ledger
+  caught the drift Phase 50 warned about, in
+  miniature: Phases 55 and 56 appended three
+  ✅ topic bullets (traffic reactions, ped
+  reactions, pursuit depth) while reporting
+  the tally unchanged — the recount wins, as
+  it did in Phase 50, and the ledger now
+  reads **107 ✅ · 8 🟡 · 0 ⬜ over 115
+  topics**, no line's state changed.
+  `docs/RELEASE_3_1.md` is the release note,
+  with the consolidated play-test list.
+  Build ≈652.5 kB gzip, audit clear,
+  pytest 48/48.
+- **Phase 59 — "Performance & Stability
+  Marathon"** — **The whole 3-day build,
+  audited at once** (3-day build, Phase 9).
+  The Phase 49 marathon re-run over Phases
+  51–58: the Phase 58 audit (streak ordering,
+  no double-settle, the audit's postcard pin,
+  8/8 saves loading as 8/13), the persistence
+  census (65 harborfall-* literals, identical
+  to Phase 49 — the run added no storage key),
+  the stand-down census (no new system keeps
+  running or paying out under bust, wasted,
+  sleep, NG+ or a status), money exactly-once
+  (streak tips, second-desk purses, the Crown
+  escrow, business events), a frame-loop
+  performance pass (no per-frame allocation,
+  no new O(n²); the Low preset's ceilings
+  still bind), and the physics confirmation
+  (the C++ core and its TS mirror untouched
+  since before the run — the Phase 49 parity
+  result stands; g++ smoke re-run 49/49).
+  **Zero defects found** — this round changed
+  no game code. The bundle's creep is
+  documented, not hidden: +11.3 kB gzip over
+  v3.0 (+1.8%) across eight feature phases,
+  itemised in the BLUEPRINT; no clean split
+  remains (the data chunks are already lazy).
+  Ledger unchanged: **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 58 — "Gameplay Variety"** — **Two new
+  reasons to play between missions** (3-day build,
+  Phase 8). **Clean-cab streaks**: chain clean
+  taxi fares — no knocks on the ride — and each
+  clean tip grows +10% per fare banked, up to
+  +50%, inside settleFare (still the one place
+  tip maths lives); one rough ride, or a
+  passenger left standing, ends the streak, and
+  the best streak is kept in your job stats.
+  **The Postcards' second desk**: five new Sable
+  Postcards drawn from the living city — a driver
+  yielding to a closing patrol, a crowd filming
+  an incident, a pedestrian's hands-up surrender,
+  a PIT nudge at 4★+, a fresh crash's aftermath —
+  each checked against live game state at the
+  shutter press, with the same stated honesty as
+  the first eight: no image recognition, ever.
+  The Loft's Postcard Wall rehangs in two rows
+  for all thirteen frames. The audit of Phase
+  57's sound design found no defects (single-
+  routed master, self-zeroing siren and rain,
+  teleport-proof footsteps, an unstickable
+  muffle). Ledger unchanged:
+  **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 57 — "Sound Design"** — **The city sounds
+  as good as it looks** (3-day build, Phase 7).
+  **Positional world sfx**: the siren wail now
+  follows the nearest patrol unit's distance
+  (silent by ~85u, with a mild Doppler bend as a
+  unit gains on you) instead of playing at one
+  fixed volume; traffic horns and the Sable Line
+  station chime fade with distance and stay in
+  their streets. **Weather & surface audio**: the
+  rain is audible at last — a noise wash keyed to
+  the same rain amount as the particles, ducked
+  indoors — and **footsteps** land once a stride,
+  voiced by the surface underfoot (asphalt, dirt,
+  grass, sand, floor indoors). **Harbour ambience**:
+  gulls by day and a distant ship's horn near open
+  water. **Interior muffle**: one-shots run through
+  a shared lowpass bus that dulls the city to a
+  through-the-wall murmur indoors. **Mix
+  discipline**: every voice in the game now lands
+  on one master compressor, and the N mute governs
+  every new sound. Photo capture got a real
+  two-part shutter. The audit of Phase 56 found no
+  defects (pursuit targets, PIT cooldowns, officer
+  retire paths, the heli cover rule and the search
+  spiral all verified in code). Ledger unchanged:
+  **104 ✅ · 8 🟡 · 0 ⬜**.
+- **Phase 51 — "Driving Feel"** — **The competitor-grade
+  handling pass** (3-day build, Phase 1). A second
+  presentation body-spring layer makes cars visibly roll
+  in corners, dive under braking and bounce-settle over
+  kerbs (kind-scaled: vans and muscle lean, sports cars
+  stay flat); per-kind tyre character (sticky sports
+  rubber, early-breaking muscle/van rubber) folds into
+  the physics step's grip input — drift scoring
+  untouched; the engine is now an RPM/gear-band voice
+  with throttle blips and shift drops, plus wind that
+  rises with speed; speed FOV retuned to +10°, a faint
+  high-speed/off-road camera tremor, and graded impact
+  sparks + scrape on side-swipes. The mirrored C++/TS
+  physics is byte-untouched — parity stands. Ledger
+  unchanged: **104 ✅ · 8 🟡 · 0 ⬜**.
 - **Phase 50 — "v3.0 Finale"** — **The version stamp,
   the credits, and an honest recount.** Every surface
   now reads 3.0.0 (client, desktop shell, the Python
@@ -987,7 +1174,11 @@ saved in `localStorage` and applies identically on web and desktop.
 | Phone → Jobs → Farm shift | Haul 3 crate loads from the Downs barn to Harbour Wraps in the farm pickup ($120/load + $150 shift bonus) |
 | E at the Downs farmhouse door | Enter the farmhouse — sleep free in the farmhand's bunk (morning at the farm; your respawn home doesn't move) |
 | Phone → SableBank → Invest | Buy/sell three local stocks in $100 lots |
-| Click / J (hold for SMG) | Punch / fire weapon |
+| Click / J (hold for SMG) | Punch / fire weapon — tap repeatedly with fists or the bat for a 3-hit combo (jab → hook → finisher) |
+| Hold Click / J, then release (fists/bat) | Heavy attack — the press still throws its light hit; holding winds up a haymaker that fires on release |
+| Hold right-mouse / LT with fists or bat out | Block — melee damage taken drops to a quarter (costs stamina per hit); no effect on bullets or arrests |
+| K / middle-click | Dodge step — a short burst toward your movement (or facing) with brief melee invulnerability, for stamina |
+| Combat feel | Guns kick the camera per shot and recover; sustained automatic fire blooms the spread until you ease off. There is **no reload** — ammo is per-weapon pools that run dry. Every hit flashes a hitmarker (amber + a thump when the ped drops). Some locals are brawlers: hit one and it may fight back with readable wind-up swings — block, dodge, or drop it first. Police still only arrest; no NPC shoots at you |
 | Hold B (on foot, 1★, unarmed) | Surrender — $100 fine, no cell |
 | Space near a bench / hedge | Vault over it |
 | M (in a car, at a garage) | Lina's mod menu (elsewhere: big map) |
@@ -996,12 +1187,34 @@ saved in `localStorage` and applies identically on web and desktop.
 
 ### Gamepad
 Any standard-mapping controller works alongside keyboard/touch
-(last input wins): **left stick** move/steer (analog — push past the
-edge to sprint), **right stick** camera, **RT/LT** accelerate/brake,
-**A** interact, **B** exit car / back, **X** jump / handbrake,
-**Y** phone, **LB** weapon cycle, **RB** horn, **Start** pause,
-**LT (hold, on foot)** free-aim.
+(last input wins): **left stick** move/steer (analog, radial
+deadzone — push past the edge to sprint), **right stick** camera,
+**RT/LT** analog accelerate/brake in a car — on foot **LT (hold)**
+aims and **RT (hold)** fires, **A** interact / enter / advance
+dialogue (hold it for hold-E actions: break-ins, shop counters,
+service channels), **B** exit car / back, **X** jump / handbrake
+(hold with RT on the motorcycle = wheelie), **Y** phone,
+**LB** weapon cycle, **RB** horn — on foot, **hold RB** to
+surrender, **Select** big map, **Start** pause, **R3** dodge
+step. On foot, RT taps chain the melee combo and holding RT
+charges the heavy, exactly like the mouse; LT with fists or the
+bat out is the block.
+Pad buttons send your *current* key bindings: remap a verb in
+Pause → Settings and the pad follows it (conflicts are refused
+with a warning in the remap UI, never stolen).
 A toast confirms when a gamepad connects.
+
+### Controls & camera settings
+Phone → Settings → **Controls & camera**: camera speed
+(Low/Normal/High — Normal is the speed the game has always had)
+for the mouse orbit, drag-look and the pad stick; **invert Y**
+for drag-look (first-person, photo mode, free-aim) and the pad
+stick — the mouse orbit keeps its direction, stated in the
+Settings tip; **impact vibration** on phones (graded with impact
+severity, plus a bust/wasted pulse; silent on anything without a
+vibration motor); and **Centre gyro**, which re-zeros the tilt
+steering's neutral point while you hold the phone how you'll
+play. All persisted per save slot.
 
 ### Play on your phone
 Open the Vercel link in your phone browser — touch controls appear
@@ -1009,7 +1222,10 @@ automatically on touch devices: a **floating analog joystick** that
 appears exactly where your left thumb lands (push gently to walk,
 far to run, past the edge to sprint; while driving it steers
 analog-style and the **gyro only steers while the stick is centred**) +
-JUMP and E buttons on foot; GAS/BRAKE pedals, DRIFT, HORN and EXIT
+JUMP and E buttons on foot, plus BLOCK (hold, with fists or the bat
+out) and DODGE buttons for a fight; tapping the screen punches
+(tap-tap-tap for the combo, press-hold-release for the heavy);
+GAS/BRAKE pedals, DRIFT, HORN and EXIT
 while driving; a pause button top-right; drag the right side of the
 screen to orbit the camera. The side panel collapses behind the ☰ button.
 

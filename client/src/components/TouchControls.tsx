@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { honkHorn } from "../game/horn";
 import { toggleGyro, gyroEnabled, gyroPreferred } from "../game/gyro";
-import { touchMove, setTouchSteer } from "../game/touch";
+import { touchMove, setTouchSteer, touchButtons } from "../game/touch";
+import { binds } from "../game/keybinds";
+import { requestDodge } from "../game/melee";
 
 // Touch controls: buttons dispatch real KeyboardEvents on window (the
 // pipeline Player/Vehicle already listen to). The JOYSTICK (Phase 8
@@ -9,16 +11,40 @@ import { touchMove, setTouchSteer } from "../game/touch";
 // writes game/touch.ts state — Player blends walk→run by magnitude on
 // foot; Vehicle consumes the analog x as steering (gyro yields while
 // the stick is deflected). Shown only on coarse-pointer devices.
-function fire(key: string, down: boolean) {
-  window.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { key, bubbles: true }));
+//
+// Phase 53 audit fix: fire() used to dispatch events with NO `code`,
+// so every code-read handler (the Phase 14 binding system) silently
+// ignored the touch buttons — the E button could neither tap a
+// prompt (App's isBind gate) nor arm ANY of the six hold trackers
+// (hold-to-buy, service channels, diner/showroom counters), EXIT
+// couldn't leave a car, JUMP was dropped by Player's token
+// translation and DRIFT never reached Vehicle's handbrake (the
+// Phase 40 touch wheelie with it). Key-read buttons (GAS/BRAKE)
+// masked the whole class, exactly as driving masked the gamepad's
+// identical bug until Phase 52. Dispatches now carry codes the
+// same way game/gamepad.ts does: the CURRENT binding code for the
+// remappable verbs (interact, jump — read live at dispatch, so a
+// remap moves the touch buttons too), fixed codes for the rest.
+function fire(key: string, down: boolean, code?: string) {
+  window.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { key, code, bubbles: true }));
+}
+/** The code a touch button's key should carry: binding codes for
+ * the remappable verbs, the physical code for fixed keys. */
+function codeFor(key: string): string | undefined {
+  if (key === "e") return binds.interact;
+  if (key === " ") return binds.jump;
+  if (key === "w") return "KeyW";
+  if (key === "s") return "KeyS";
+  if (key === "x") return "KeyX";
+  return undefined;
 }
 function HoldButton({ label, k, className, onTap }: { label: string; k?: string; className?: string; onTap?: () => void }) {
   return (
     <button type="button" className={`touch-btn ${className ?? ""}`} aria-label={label}
-      onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); if (k) fire(k, true); onTap?.(); }}
-      onPointerUp={(e) => { e.stopPropagation(); if (k) fire(k, false); }}
-      onPointerLeave={() => { if (k) fire(k, false); }}
-      onPointerCancel={() => { if (k) fire(k, false); }}
+      onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); if (k) fire(k, true, codeFor(k)); onTap?.(); }}
+      onPointerUp={(e) => { e.stopPropagation(); if (k) fire(k, false, codeFor(k)); }}
+      onPointerLeave={() => { if (k) fire(k, false, codeFor(k)); }}
+      onPointerCancel={() => { if (k) fire(k, false, codeFor(k)); }}
       onContextMenu={(e) => e.preventDefault()}>
       {label}
     </button>
@@ -148,7 +174,21 @@ export default function TouchControls({ driving, onPause }: { driving: boolean; 
       {!driving ? (
         <div className="touch-actions">
           <HoldButton label="E" k="e" className="big" />
-          <HoldButton label="CROUCH" onTap={() => { fire("x", true); setTimeout(() => fire("x", false), 60); }} />
+          {/* Phase 53: BLOCK (hold — Combat reads touchButtons.block;
+              there is no block key: on mouse/pad block is the aim
+              button held with a melee weapon out) + DODGE (tap — the
+              same requestDodge() the K key, pad R3 and middle-click
+              feed; Player owns the motion). */}
+          <button type="button" className="touch-btn" aria-label="Block (hold)"
+            onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); touchButtons.block = true; }}
+            onPointerUp={(e) => { e.stopPropagation(); touchButtons.block = false; }}
+            onPointerLeave={() => { touchButtons.block = false; }}
+            onPointerCancel={() => { touchButtons.block = false; }}
+            onContextMenu={(e) => e.preventDefault()}>
+            BLOCK
+          </button>
+          <HoldButton label="DODGE" onTap={() => requestDodge()} />
+          <HoldButton label="CROUCH" onTap={() => { fire("x", true, "KeyX"); setTimeout(() => fire("x", false, "KeyX"), 60); }} />
           <HoldButton label="JUMP" k=" " />
         </div>
       ) : (

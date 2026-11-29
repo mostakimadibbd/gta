@@ -141,6 +141,13 @@ export const SIM_MAX_SUBSTEPS = 3;
 // ceiling, exactly like the DPR cap; a player who wants more
 // traffic on a weak phone raises the tier, not the lever). On
 // Medium/High the formulas are the pre-Phase-45 ones verbatim.
+/** Phase 52: camera-look sensitivity factor (Phone → Settings →
+ * Controls & camera). One factor read by every look input: App's
+ * CameraRig (OrbitControls.rotateSpeed + the drag-look cameras)
+ * and the gamepad poller (right stick). "normal" = 1.0, exactly
+ * the pre-Phase-52 speed on every path. */
+export const camSensFactor = () => (G.settings.camSens === "low" ? 0.6 : G.settings.camSens === "high" ? 1.5 : 1);
+
 export const trafficDensityShare = () => {
   const lever = G.settings.trafficDensity === "low" ? 0.5 : 1;
   return G.settings.quality === "low" ? Math.min(lever, 0.5) : lever;

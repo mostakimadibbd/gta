@@ -7,7 +7,8 @@ import { isBind } from "../game/keybinds";
 import { isBlocked, FUEL_STATIONS, groundYAt, isWaterAt, BRIDGE, buildings, surfaceGripBase, surfaceKindAt, STREAMED_DISTRICTS } from "../world";
 import { G, addCrime, toast, noteLastCar } from "../game/store";
 import { glowTexture } from "../textures";
-import { sfx } from "../game/audio";
+import { sfx, engineVoice, windVoice } from "../game/audio";
+import { buzz } from "../game/haptics";
 import { gyroSteer } from "../game/gyro";
 import { SIM_STEP, SIM_MAX_SUBSTEPS } from "../game/perf";
 import { completeBreakIn, carAlarms } from "../game/theft";
@@ -78,6 +79,53 @@ const BODY_DIMS: Record<string, [number, number]> = {
   motorcycle: [0.12, 1.54], bicycle: [0.1, 1.27],
 };
 
+/** Phase 51: TYRE CHARACTER by kind — a multiplier on the surface
+ * grip fed INTO step_vehicle_v3 (an input to the mirrored step,
+ * not a change to it: the C++ and TS steps are untouched, parity
+ * is unaffected, and both engines produce identical output for
+ * identical inputs as always). Sticky rubber on the sharp kinds
+ * (they hold on longer and, through the step's turn-grip curve,
+ * break away later and tighter); soft, tall rubber on the heavy
+ * kinds (muscle/van/classic break away earlier and — because the
+ * handbrake turn-grip scales with the same figure — slide wider).
+ * Magnitudes are ±7%: character, not a rebalance. Drift SCORING
+ * is untouched — the feed in stepDrive reads raw steering and
+ * bank() maths exactly as before; grip only changes how the car
+ * itself answers. Kinds not listed read 1.0 (sedan/hatch/SUV/
+ * taxi/ambulance/motorcycle and the dirt specialists, whose
+ * character already lives in their surface-path bonuses). */
+const TYRE_GRIP: Record<string, number> = {
+  hyper: 1.07, supercar: 1.06, tempest: 1.06, sovereign: 1.06,
+  kestrel: 1.05, gt: 1.05, wedge: 1.05, coupe: 1.02,
+  muscle: 0.94, van: 0.94, classic: 0.95, bus: 0.95, firetruck: 0.95, tow: 0.97, pickup: 0.98,
+};
+
+/** Phase 51: per-kind top speeds (u/s) for the engine voice's
+ * gear-band model — mirrors the caps stepDrive already enforces
+ * (the shared 24 clamp, the kind clamps and the push-club caps);
+ * the tune bonus is added at the call site. Audio only. */
+const AUDIO_TOP: Record<string, number> = {
+  bus: 13.5, firetruck: 13, ambulance: 17, bronto: 14, mule: 11.5,
+  hyper: 30, wedge: 27.5, tempest: 26.5, sovereign: 28.5,
+  motorcycle: 29, boat: 14.5, skiff: 9.5, plane: 36,
+};
+
+/** Phase 51: how much each kind's body leans on its presentation
+ * springs (mesh sync) — tall, soft kinds roll and dive most; the
+ * low sports kinds stay flattest. Presentation only. */
+const FEEL_ROLL: Record<string, number> = {
+  muscle: 1.3, van: 1.35, suv: 1.15, bus: 1.25, pickup: 1.1, classic: 1.2,
+  firetruck: 1.2, tow: 1.1, supercar: 0.65, hyper: 0.6, tempest: 0.7,
+  sovereign: 0.7, kestrel: 0.65, gt: 0.7, wedge: 0.65, coupe: 0.85,
+};
+
+interface FeelSt {
+  roll: number; rollVel: number; pitch: number; pitchVel: number;
+  bounce: number; bounceVel: number;
+  prevSpeed: number; prevHeading: number; prevX: number; prevZ: number; prevGy: number;
+  init: boolean;
+}
+
 export default function Vehicle(p: Props) {
   const groups = useRef<Array<THREE.Group | null>>([]);
   const smokeRefs = useRef<Array<THREE.Group | null>>([]);
@@ -90,6 +138,29 @@ export default function Vehicle(p: Props) {
   // y = height the mesh still hangs above the (snapped) ground,
   // vy = fall speed, t = airborne time, prevY = last step's ground
   const fall = useRef({ y: 0, vy: 0, t: 0, prevY: 0, carId: -1 });
+  // ---- Phase 51: DRIVING FEEL state — per-car presentation body
+  // springs (mesh sync) and the impact-spark pool. The springs sit
+  // ON TOP of the C++ vehicle_body outputs (which stay the physics
+  // record, untouched): a second, livelier layer driven by the
+  // car's own heading-rate × speed (lateral load), its acceleration
+  // (dive/squat) and the ground's vertical velocity under it
+  // (kerb bounce). Nothing here writes car.state. ----
+  const feelSt = useRef(new Map<number, FeelSt>());
+  const sparkRefs = useRef<Array<THREE.Sprite | null>>([]);
+  const sparks = useRef<Array<{ life: number; x: number; y: number; z: number; vx: number; vy: number; vz: number }>>(
+    Array.from({ length: 16 }, () => ({ life: 0, x: 0, y: -10, z: 0, vx: 0, vy: 0, vz: 0 })));
+  const sparkIdx = useRef(0);
+  const spawnSparks = (x: number, y: number, z: number, n: number, dirX: number, dirZ: number) => {
+    for (let s = 0; s < n; s++) {
+      const sp = sparks.current[sparkIdx.current % sparks.current.length];
+      sparkIdx.current += 1;
+      sp.life = 0.28 + Math.random() * 0.22;
+      sp.x = x; sp.y = y; sp.z = z;
+      sp.vx = dirX * (1 + Math.random() * 2.4) + (Math.random() - 0.5) * 1.6;
+      sp.vz = dirZ * (1 + Math.random() * 2.4) + (Math.random() - 0.5) * 1.6;
+      sp.vy = 0.8 + Math.random() * 2.4;
+    }
+  };
   const driveAcc = useRef(0); // Phase 12: fixed-step accumulator for the driving step
   const refuelTimer = useRef(0);
   const warnedRef = useRef({ wrecked: false, empty: false });
@@ -534,6 +605,10 @@ export default function Vehicle(p: Props) {
         const surfKind = surfaceKindAt(car.state.x, car.state.z);
         const weatherF = surfKind === "asphalt" ? 1 - 0.32 * G.roadWet : surfKind === "dirt" ? 1 - 0.18 * G.roadWet : 1;
         let grip = surfaceGripBase(car.state.x, car.state.z) * weatherF;
+        // ---- Phase 51: TYRE CHARACTER — the kind's rubber folds
+        // into the same grip figure (see TYRE_GRIP above): an
+        // input change only, the mirrored step is untouched. ----
+        grip *= TYRE_GRIP[car.kind] ?? 1;
         // ---- Phase 18 grip trades, both on this surface path into
         // step_vehicle_v3: drift tyres give up ~12% of wet-asphalt
         // grip for their slide rate (game/drift.ts), and the Bronto
@@ -726,6 +801,31 @@ export default function Vehicle(p: Props) {
             car.dent[di] = Math.min(1, car.dent[di] + Math.min(0.45, Math.abs(car.state.speed) * 0.028));
             sfx.crash();
             wallCrashStep = true;
+            // ---- Phase 51: IMPACT SPARKS — a graded burst at the
+            // struck end, count scaled by the hit's speed. A hard
+            // SIDE-SWIPE (wheel wound in at speed) throws a second
+            // fan off the flank and scrapes instead of just
+            // crunching. Presentation only — damage/shake above
+            // are the Phase 21 rules, unchanged. ----
+            {
+              // Phase 52: HAPTICS — the same impact grade the sparks
+              // scale by, as a vibration grade on phones (game/
+              // haptics.ts gates it: coarse pointer + the Settings
+              // toggle; a silent no-op everywhere else). This branch
+              // is the wasBlocked rising edge, so a resting contact
+              // can't buzz repeatedly.
+              const impSpd = Math.abs(car.state.speed);
+              buzz(impSpd > 15 ? 70 : impSpd > 9 ? 42 : 20);
+              const sh = Math.sin(car.state.heading), chh = Math.cos(car.state.heading);
+              const fwd = car.state.speed >= 0 ? 1 : -1;
+              const nSpark = Math.min(12, 4 + Math.floor(Math.abs(car.state.speed) * 0.4));
+              spawnSparks(car.state.x + sh * 1.9 * fwd, groundYAt(car.state.x, car.state.z) + 0.55, car.state.z + chh * 1.9 * fwd, nSpark, -sh * fwd, -chh * fwd);
+              if (Math.abs(steering) > 0.45 && Math.abs(car.state.speed) > 9) {
+                const side = steering > 0 ? 1 : -1;
+                spawnSparks(car.state.x + chh * 1.0 * side, groundYAt(car.state.x, car.state.z) + 0.45, car.state.z - sh * 1.0 * side, 6, chh * side - sh * 0.4, -sh * side - chh * 0.4);
+                sfx.scrape();
+              }
+            }
           }
           wasBlocked.current = true;
           next.x = car.state.x; next.z = car.state.z; next.speed = -car.state.speed * 0.25;
@@ -814,6 +914,37 @@ export default function Vehicle(p: Props) {
       }
       if (nSteps === SIM_MAX_SUBSTEPS) driveAcc.current = 0;
     } else { driveAcc.current = 0; if (!G.driving) { G.speedKph = 0; G.stallWarn = false; } }
+    // ---- Phase 51: SPEED SENSATION + ENGINE/WIND VOICES. A small
+    // sustained shake floor at very high speed and a stronger one
+    // on loose surfaces (the camera rig decays shakeAmp every
+    // frame; re-asserting a floor here is what makes it a tremor
+    // rather than a jolt — same settings/quality gates as every
+    // other shake writer). The engine voice gets the car's speed
+    // as a fraction of ITS top speed plus a throttle load, and
+    // resolves gears/revs itself (game/audio.ts); the wind voice
+    // rises with road speed for road vehicles (boats keep the
+    // water; the bicycle gets a whisper). The bicycle has no
+    // engine — before Phase 51 the old speed-linear hum sounded
+    // for it too; that was a bug wearing a feature's clothes. ----
+    if (G.driving && !paused && !G.dialogueActive && G.activeCarId >= 0) {
+      const car = G.cars[G.activeCarId];
+      const spd = Math.abs(car.state.speed);
+      const kph = spd * 3.6;
+      if (G.settings.shake && tier() !== "low" && car.kind !== "boat" && car.kind !== "skiff" && car.kind !== "plane") {
+        let floor = 0;
+        if (kph > 105) floor = Math.min(0.05, (kph - 105) / 1000);
+        const sk = surfaceKindAt(car.state.x, car.state.z);
+        if ((sk === "dirt" || sk === "grass" || sk === "sand") && spd > 10) floor = Math.max(floor, 0.055);
+        if (floor > 0) G.shakeAmp = Math.max(G.shakeAmp, floor);
+      }
+      const top = (AUDIO_TOP[car.kind] ?? 24) + (car.tuneLvl ?? 0) * 1.8;
+      const load = keys.current.has("w") || padAxes.throttle > 0.05 ? 1 : keys.current.has("s") ? 0.45 : 0.15;
+      const pitchMul = car.kind === "motorcycle" ? 1.4 : car.kind === "boat" || car.kind === "skiff" ? 0.6 : car.kind === "plane" ? 0.8 : 1;
+      if (car.kind === "bicycle") engineVoice(0, false, 0, 0, 1);
+      else engineVoice(dt, true, spd / top, load, pitchMul);
+      const windAmt = car.kind === "boat" || car.kind === "skiff" ? 0 : THREE.MathUtils.clamp(kph / 150, 0, 1) * (car.kind === "bicycle" ? 0.35 : 1);
+      windVoice(windAmt > 0.02, windAmt);
+    } else { engineVoice(0, false, 0, 0, 1); windVoice(false, 0); }
     // ---- Phase 4: break-in hold progress (E held near a locked car) ----
     if (breakIn.current && !paused) {
       if (!eHeld.current) { breakIn.current = null; G.hold = null; }
@@ -880,6 +1011,21 @@ export default function Vehicle(p: Props) {
       const sc = 1.1 + (1 - puff.life) * 2.6;
       sp.scale.set(sc, sc, 1);
       (sp.material as THREE.SpriteMaterial).opacity = Math.max(0, puff.life) * 0.34;
+    });
+    // ---- Phase 51: impact sparks — short-lived additive points
+    // with gravity, spawned by the wall branch in stepDrive ----
+    sparks.current.forEach((sp2, i) => {
+      const sp = sparkRefs.current[i]; if (!sp) return;
+      if (sp2.life <= 0) { sp.visible = false; return; }
+      sp2.life -= dt;
+      sp2.vy -= 9.5 * dt;
+      sp2.x += sp2.vx * dt; sp2.y += sp2.vy * dt; sp2.z += sp2.vz * dt;
+      if (sp2.y < 0.05) { sp2.y = 0.05; sp2.vy *= -0.35; }
+      sp.visible = sp2.life > 0;
+      sp.position.set(sp2.x, sp2.y, sp2.z);
+      const sc = 0.13 + Math.max(0, sp2.life) * 0.35;
+      sp.scale.set(sc, sc, 1);
+      (sp.material as THREE.SpriteMaterial).opacity = Math.min(1, Math.max(0, sp2.life) * 2.6);
     });
     // ---- Phase 6: wake foam fades + spreads behind the speedboat ----
     // Phase 28: a puff's spread and opacity scale with the `amp` it
@@ -1053,8 +1199,69 @@ export default function Vehicle(p: Props) {
         if (active) BIKE_POSE.lean = lean;
       } else {
         // suspension: weight-transfer pitch/roll from the C++ v2 step
+        // ---- Phase 51: DRIVING FEEL layer — a second set of body
+        // springs on the MESH, on top of the C++ outputs (which
+        // stay the physics record and are not modified). The C++
+        // weight-transfer targets are deliberately conservative
+        // (roll capped ±0.095 rad); this layer is what the player
+        // SEES lean: roll from lateral load (heading-rate × speed,
+        // the same sign convention as the C++ roll, kind-scaled by
+        // FEEL_ROLL), pitch from acceleration (brake dive /
+        // launch squat, same sign as the C++ dive), and a heave
+        // BOUNCE kicked by the ground's vertical velocity under
+        // the car — mount a kerb at speed and the body dips and
+        // settles instead of snapping to the new height. Springs
+        // are integrated here in the mesh sync (render dt), per
+        // car, and reset on any teleport-sized position jump so a
+        // respawn/garage swap never flings the body. ----
+        let fPitch = 0, fRoll = 0;
+        // Phase 52 audit: the feel Map had NO cleanup path. Cars are
+        // never removed from G.cars (despawn = storedAway + a teleport
+        // to (0, −500)), so entries for despawned cars lived forever
+        // and kept integrating springs for a car parked off-map. A
+        // stored car's springs are meaningless — prune its entry here;
+        // takeout re-creates it fresh, which is exactly the teleport
+        // reset below. Live cars keep their entries (bounded by the
+        // fleet G.cars itself retains).
+        if (c.storedAway) feelSt.current.delete(c.id);
+        else {
+          let fs = feelSt.current.get(c.id);
+          if (!fs) {
+            fs = { roll: 0, rollVel: 0, pitch: 0, pitchVel: 0, bounce: 0, bounceVel: 0, prevSpeed: c.state.speed, prevHeading: c.state.heading, prevX: c.state.x, prevZ: c.state.z, prevGy: groundYAt(c.state.x, c.state.z), init: false };
+            feelSt.current.set(c.id, fs);
+          }
+          const jumped = Math.abs(c.state.x - fs.prevX) + Math.abs(c.state.z - fs.prevZ) > 6;
+          if (!fs.init || jumped) {
+            fs.roll = 0; fs.rollVel = 0; fs.pitch = 0; fs.pitchVel = 0; fs.bounce = 0; fs.bounceVel = 0;
+            fs.prevSpeed = c.state.speed; fs.prevHeading = c.state.heading; fs.prevGy = groundYAt(c.state.x, c.state.z); fs.init = true;
+          } else {
+            const dts = Math.max(dt, 0.001);
+            const hRate = Math.atan2(Math.sin(c.state.heading - fs.prevHeading), Math.cos(c.state.heading - fs.prevHeading)) / dts;
+            const accel = THREE.MathUtils.clamp((c.state.speed - fs.prevSpeed) / dts, -22, 22);
+            const gy = groundYAt(c.state.x, c.state.z);
+            const gyVel = THREE.MathUtils.clamp((gy - fs.prevGy) / dts, -5, 5);
+            const spd = Math.abs(c.state.speed);
+            const moving = spd > 0.4;
+            const rollF = FEEL_ROLL[c.kind] ?? 1;
+            const latLoad = hRate * spd; // heading-rate already carries the C++ roll sign (incl. its reverse flip)
+            const tRoll = moving ? THREE.MathUtils.clamp(latLoad * 0.006 * rollF, -0.11, 0.11) : 0;
+            const tPitch = moving ? THREE.MathUtils.clamp(-accel * 0.0042, -0.075, 0.085) * (rollF > 1.1 ? 1.12 : rollF < 0.8 ? 0.8 : 1) : 0;
+            fs.rollVel += (64 * (tRoll - fs.roll) - 12 * fs.rollVel) * dt; fs.roll += fs.rollVel * dt;
+            fs.pitchVel += (64 * (tPitch - fs.pitch) - 12 * fs.pitchVel) * dt; fs.pitch += fs.pitchVel * dt;
+            // kerb bounce: the ground steps up (or drops) faster
+            // than ~1.1 u/s under a moving car → the body lags,
+            // dips and rebounds on its own spring
+            if (moving && Math.abs(gyVel) > 1.1) fs.bounceVel -= gyVel * 0.13 * Math.min(1, spd / 9);
+            fs.bounceVel += (95 * (0 - fs.bounce) - 11 * fs.bounceVel) * dt; fs.bounce += fs.bounceVel * dt;
+            fs.bounce = THREE.MathUtils.clamp(fs.bounce, -0.15, 0.15);
+            fs.prevSpeed = c.state.speed; fs.prevHeading = c.state.heading; fs.prevGy = gy;
+            fPitch = fs.pitch; fRoll = fs.roll;
+            g.position.y += fs.bounce;
+          }
+          fs.prevX = c.state.x; fs.prevZ = c.state.z;
+        }
         g.rotation.order = "YXZ";
-        g.rotation.set(c.pitch, c.state.heading, c.roll);
+        g.rotation.set(c.pitch + fPitch, c.state.heading, c.roll + fRoll);
         // spiked tyre: visible wobble while rolling (A5)
         if (c.flatTyre && Math.abs(c.state.speed) > 1) {
           g.rotation.z += Math.sin(tt * 22 + i) * 0.02;
@@ -1093,6 +1300,12 @@ export default function Vehicle(p: Props) {
       {puffs.current.map((_, i) => (
         <sprite key={i} ref={(n) => { puffRefs.current[i] = n; }} visible={false}>
           <spriteMaterial map={puffTex} color="#e8e6e0" transparent opacity={0} depthWrite={false} />
+        </sprite>
+      ))}
+      {/* Phase 51: impact sparks (world-space additive sprite pool) */}
+      {sparks.current.map((_, i) => (
+        <sprite key={`s${i}`} ref={(n) => { sparkRefs.current[i] = n; }} visible={false}>
+          <spriteMaterial map={puffTex} color="#ffc46b" transparent opacity={0} depthWrite={false} blending={THREE.AdditiveBlending} />
         </sprite>
       ))}
       {/* speedboat wake foam (world-space sprite pool, Phase 6) */}

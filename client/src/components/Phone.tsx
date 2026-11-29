@@ -6,7 +6,8 @@
 // settings: shake, FOV, post FX, shadows, character).
 import { useEffect, useState } from "react";
 import { CONTACTS, phoneMsgs, onPhoneMsgs } from "../game/phone";
-import { G, persistSettings, stashTotal, windLabel } from "../game/store";
+import { G, persistSettings, stashTotal, windLabel, toast } from "../game/store";
+import { calibrateGyro, gyroEnabled } from "../game/gyro";
 import { hudDomPalette } from "../game/hudpalette"; // Phase 44: colourblind-safe HUD accents (Bank figures + event badges)
 import { currentSeason, seasonMeta } from "../game/season";
 import { CAR_MODELS, DEALER_CARS } from "../world";
@@ -363,6 +364,8 @@ export default function Phone({ open, onClose, theme, applyTheme, onOpenMap, onC
             <h3>Jobs — Sable Cabs &amp; Deliveries</h3>
             <div className="bank-row"><span>Taxi status</span><b>{J.taxiPhase === "idle" ? "Off duty" : J.taxiPhase === "pickup" ? "Fare hailing — follow the marker" : "Passenger aboard — drive to the marker"}</b></div>
             <p className="phone-tip">Taxi work: take the yellow Sable Cab at Market Row and drive. Fares hail you automatically — stop beside them, then drive clean and quick for tips.</p>
+            <div className="bank-row"><span>Clean-cab streak</span><b>{J.taxiStreak} clean in a row · best {jobStats.taxiStreakBest}{J.taxiStreak > 0 ? ` · next clean tip +${Math.min(J.taxiStreak, 5) * 10}%` : ""}</b></div>
+            <p className="phone-tip">Chain clean fares — no knocks on the ride (a nervous fare counts any knock) — and each clean tip grows +10% per fare banked, up to +50%. One rough ride, or a passenger left standing, ends the streak.</p>
             <div className="bank-row"><span>Delivery chain</span><b>{J.delPhase === "idle" ? "Not running" : J.delPhase === "pickup" ? `Leg ${J.delLeg + 1}/3 — pick up at the marker` : `Leg ${J.delLeg + 1}/3 — drop off at the marker`}</b></div>
             <button type="button" className="phone-row" onClick={() => { J.wantDelivery = true; onClose(); }}>
               <span><b>Start delivery run</b><small>3 legs from Lina's network · ~$110 a leg + $150 chain bonus</small></span><span>›</span>
@@ -435,7 +438,7 @@ export default function Phone({ open, onClose, theme, applyTheme, onOpenMap, onC
             <div className="bank-row"><span>Paramedic</span><b>{jobStats.patientsDelivered} patients · {jobStats.medShifts} shifts · ${jobStats.serviceEarned.toLocaleString()} (service total)</b></div>
             <div className="bank-row"><span>Firefighter</span><b>{jobStats.firesOut} fires out · {jobStats.fireShifts} shifts</b></div>
             <h3 className="phone-subhead">Earnings</h3>
-            <div className="bank-row"><span>Taxi fares</span><b>{jobStats.taxiFares} · ${jobStats.taxiEarned.toLocaleString()} · best tip ${jobStats.taxiBestTip} · tips ${jobStats.taxiTips.toLocaleString()} total</b></div>
+            <div className="bank-row"><span>Taxi fares</span><b>{jobStats.taxiFares} · ${jobStats.taxiEarned.toLocaleString()} · best tip ${jobStats.taxiBestTip} · tips ${jobStats.taxiTips.toLocaleString()} total · best clean streak {jobStats.taxiStreakBest}</b></div>
             <div className="bank-row"><span>Deliveries</span><b>{jobStats.deliveries} legs · ${jobStats.deliveryEarned.toLocaleString()}</b></div>
             <div className="bank-row"><span>Races</span><b>{jobStats.racesRun} run · {jobStats.racesWon} won</b></div>
             <div className="bank-row"><span>🛞 Drifting</span><b>best chain {jobStats.bestDrift.toLocaleString()} pts · {jobStats.driftBanked.toLocaleString()} banked · ${jobStats.driftEarned.toLocaleString()}</b></div>
@@ -602,7 +605,7 @@ export default function Phone({ open, onClose, theme, applyTheme, onOpenMap, onC
               {postcardSetComplete() && (
                 <div style={{ marginTop: 8 }}>
                   <b>🏆 CERTIFICATE — THE SABLE POSTCARDS, FULL SET</b>
-                  <p>All eight prints sold to The Wire. The framed set hangs on the Postcard Wall at the Northgate Loft — bridge, pod, sign, club, heli, storm, dome and breakwater. Port Sable, complete.</p>
+                  <p>All thirteen prints sold to The Wire. The framed set hangs on the Postcard Wall at the Northgate Loft — bridge, pod, sign, club, heli, storm, dome and breakwater, and the five new frames: the yield, the gawkers, the surrender, the nudge and the aftermath. Port Sable, complete.</p>
                 </div>
               )}
             </div>
@@ -854,6 +857,20 @@ export default function Phone({ open, onClose, theme, applyTheme, onOpenMap, onC
             <div className="bank-row"><span>Reduced flash</span>
               <button type="button" className="phone-toggle" onClick={() => setSetting({ reducedFlash: !G.settings.reducedFlash })}>{G.settings.reducedFlash ? "On" : "Off"}</button></div>
             <p className="phone-tip">Drive assist smooths steering at speed (cars and bikes — keyboard, stick, touch and gyro alike); Full also eases the camera back behind your car when you stop orbiting. It never changes top speed, grip or drift scoring. Aim assist is magnetism while free-aiming: your shot leans part-way toward the nearest person in a small cone — never a lock-on, and never through a wall. Hip fire is unassisted. The colourblind-safe HUD recolours only the HUD and map markers (police, targets, money, event badges) from a colourblind-safe palette — the city itself doesn't change. Reduced flash softens lightning and muzzle flashes. Every default is Off — the game plays exactly as before until you turn one on. Subtitle size lives under Subtitles, above.</p>
+            <h3 className="phone-subhead">Controls &amp; camera</h3>
+            <div className="bank-row"><span>Camera speed</span>
+              <span className="phone-seg">
+                {(["low", "normal", "high"] as const).map((s) => (
+                  <button key={s} type="button" className={`phone-seg-btn ${G.settings.camSens === s ? "active" : ""}`} onClick={() => setSetting({ camSens: s })}>{s}</button>
+                ))}
+              </span></div>
+            <div className="bank-row"><span>Invert Y (look)</span>
+              <button type="button" className="phone-toggle" onClick={() => setSetting({ camInvertY: !G.settings.camInvertY })}>{G.settings.camInvertY ? "On" : "Off"}</button></div>
+            <div className="bank-row"><span>Impact vibration</span>
+              <button type="button" className="phone-toggle" onClick={() => setSetting({ haptics: !G.settings.haptics })}>{G.settings.haptics ? "On" : "Off"}</button></div>
+            <div className="bank-row"><span>Gyro steering</span>
+              <button type="button" className="phone-toggle" onClick={() => { if (!calibrateGyro()) toast("Gyro steering is off — turn it on with the GYRO button on the touch controls, then centre it here"); }}>{gyroEnabled() ? "Centre gyro" : "Gyro off"}</button></div>
+            <p className="phone-tip">Camera speed scales every look input — mouse orbit, drag-look, and the gamepad right stick; Normal is the speed the game has always had. Invert Y flips vertical look in first-person, photo mode and free-aim drag, and on the gamepad stick — the mouse orbit keeps its direction (the orbit control has no invert switch; we'd rather say so than fake it). Impact vibration fires on phones only: a tap for a brush, a thud for a wall hit, a double pulse when you're busted — it needs a vibration motor, so on desktop it simply never fires. Centre gyro re-zeros the tilt neutral point: hold the phone exactly how you'll play, then tap it.</p>
             <button type="button" className="phone-row" onClick={onChangeCharacter}>
               <span><b>Change character</b><small>Pick who you play as in Port Sable</small></span><span>›</span>
             </button>
@@ -870,8 +887,9 @@ export default function Phone({ open, onClose, theme, applyTheme, onOpenMap, onC
               </button>
             ))}
             <h3 className="phone-subhead">About &amp; credits</h3>
-            <div className="bank-row"><span><b>HARBORFALL</b></span><b>v3.0 — Complete Edition</b></div>
+            <div className="bank-row"><span><b>HARBORFALL</b></span><b>v3.1 — Feel &amp; Life Edition</b></div>
             <p className="phone-tip">An original open-world game set in Port Sable — an original city, story, cast and fleet. Any resemblance to other harbour cities, real or fictional, is the tide's doing. Created with Muse, for Mostakim.</p>
+            <p className="phone-tip">The Feel &amp; Life build (the 3-day build, Phases 51–59) taught the city to move and react: cars lean, dive and bounce on their springs with per-kind tyre character and a real RPM engine voice; every control path was completed — gamepad, remapping, gyro centring, touch and impact vibration; fists learned combos, blocks and dodges, and some pedestrians now fight back; buildings stopped wearing one identical window pattern; traffic brakes, honks, panics and pulls over for the patrol while pedestrians surrender, gawk and film; pursuits gained rolling blocks, PIT nudges and a tackling foot officer — and the 4★ helicopter's spot now needs open sky, so cover breaks it again; sirens, horns, footsteps and rain found their distance and their surfaces; clean cab streaks and five new postcards reward the driving between missions; and a full regression marathon over all of it found nothing left running that shouldn't be.</p>
             <div className="bank-row"><span>Rayan Kade</span><b>the driver</b></div>
             <div className="bank-row"><span>Tamim Kade</span><b>the brother</b></div>
             <div className="bank-row"><span>Victor Solano</span><b>the ledger</b></div>

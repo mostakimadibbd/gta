@@ -47,7 +47,8 @@ import { resumeTunes } from "./game/tunes"; // Phase 35: Sable Tunes picks up a 
 import { scoreStart } from "./game/score"; // Phase 46: the ambient score's scheduler starts at the same Play transition (it gates itself against Tunes/rooms)
 import { reconcileSovereign } from "./game/crown"; // Phase 49: boot reconciliation for the Crown's reward car (see the mount effect)
 import { padCam } from "./game/gamepad";
-import { perf, DPR_LADDER, tierDprCap, autoDropTier, manualTier, showFps, setShowFps, reflectionMode, REFLECTION_LABEL, setReflFx } from "./game/perf";
+import { perf, DPR_LADDER, tierDprCap, autoDropTier, manualTier, showFps, setShowFps, reflectionMode, REFLECTION_LABEL, setReflFx, camSensFactor } from "./game/perf";
+import { buzz } from "./game/haptics";
 import { isBind, BIND_ACTIONS, binds, setBind, resetBinds, codeLabel, type BindAction } from "./game/keybinds";
 import { activeSlot, switchSlot, slotSummary, SLOT_COUNT } from "./game/saveslots";
 import { applyCarReflTier } from "./components/CarBody";
@@ -225,6 +226,7 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
   // right-stick block below stamps it too). The easing in the frame
   // loop only runs once this is a few seconds stale.
   const lastOrbitAt = useRef(-10);
+  const recoilOff = useRef(0); // Phase 53: the live recoil pitch offset (radians)
   useEffect(() => {
     const c = controls.current;
     if (!c) return;
@@ -255,6 +257,12 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
         return;
       }
     }
+    // ---- Phase 53: RECOIL — Combat banks each shot's kick into
+    // G.recoilKick (scaled per weapon); here it becomes a pitch
+    // offset that springs back to zero — the recovery — and is
+    // applied inside each camera branch below. ----
+    recoilOff.current += G.recoilKick; G.recoilKick = 0;
+    recoilOff.current *= Math.exp(-6.5 * delta);
     // impact shake (collision-driven amplitude, gated by the shake setting)
     const applyShake = () => {
       if (G.settings.shake && G.shakeAmp > 0.004) {
@@ -272,7 +280,7 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
       tmpV.copy(target.current);
       camera.position.set(tmpV.x - fx * 3.1 + fz * 0.95, tmpV.y + 1.62, tmpV.z - fz * 3.1 - fx * 0.95);
       const cp = Math.cos(aimState.pitch);
-      camera.lookAt(tmpV.x + fx * cp * 12, tmpV.y + 1.45 + Math.sin(aimState.pitch) * 12, tmpV.z + fz * cp * 12);
+      camera.lookAt(tmpV.x + fx * cp * 12, tmpV.y + 1.45 + Math.sin(aimState.pitch + recoilOff.current) * 12, tmpV.z + fz * cp * 12);
       const aimFov = G.settings.fov - 14;
       if (Math.abs(cam.fov - aimFov) > 0.4) { cam.fov += (aimFov - cam.fov) * 0.25; cam.updateProjectionMatrix(); }
       applyShake();
@@ -289,7 +297,7 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
       if (car) { tmpV.x += Math.sin(base) * 0.15; tmpV.z += Math.cos(base) * 0.15; }
       camera.position.copy(tmpV);
       const f = fp.current ?? { yaw: 0, pitch: 0 };
-      const h = base + f.yaw + (car ? 0 : gyroYawTrim()); const p = f.pitch;
+      const h = base + f.yaw + (car ? 0 : gyroYawTrim()); const p = f.pitch + recoilOff.current; // Phase 53: recoil pitches the FP camera too
       const cp = Math.cos(p);
       camera.lookAt(tmpV.x + Math.sin(h) * cp, tmpV.y + Math.sin(p), tmpV.z + Math.cos(h) * cp);
       const fpFov = G.settings.fov + 4;
@@ -299,6 +307,10 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
     }
     if (!controls.current) return;
     if (!controls.current.enabled) controls.current.enabled = true;
+    // Phase 52: the mouse orbit reads the same Settings camera
+    // sensitivity as every other look input (rotateSpeed 1.0 at
+    // "normal" = the pre-Phase-52 orbit speed, exactly).
+    controls.current.rotateSpeed = camSensFactor();
     tmpV.copy(target.current); tmpV.y += 1.1;
     controls.current.target.lerp(tmpV, 1 - Math.exp(-5 * delta));
     // Phase 8 gamepad: right-stick orbit — rotate the camera offset
@@ -352,9 +364,18 @@ function CameraRig({ target, camFar, fp, orbit, sweep }: { target: RefObject<THR
     // Phase 21: speed sensation, tuned — the widening is capped at
     // +8° (it ran to +14°) on a gentler slope, and the Speed FOV
     // setting turns it off entirely (FOV then sits at the slider).
-    const targetFov = G.settings.fov + (G.settings.speedFov ? Math.min(8, G.speedKph / 14) : 0);
+    // Phase 51 retune: the cap rises to +10° on a slightly steeper
+    // slope (full widening by ~120 kph), so the top end of the
+    // push-club cars reads faster; aim and FP/photo cameras keep
+    // their own FOV branches above and never see this.
+    const targetFov = G.settings.fov + (G.settings.speedFov ? Math.min(10, G.speedKph / 12) : 0);
     if (Math.abs(cam.fov - targetFov) > 0.4) { cam.fov += (targetFov - cam.fov) * 0.08; cam.updateProjectionMatrix(); }
     controls.current.update();
+    // Phase 53: the orbit camera takes the recoil as a post-update
+    // pitch (OrbitControls re-derives orientation every update, so
+    // the kick is re-applied each frame while it decays — it never
+    // accumulates into the orbit state itself).
+    if (recoilOff.current > 0.0004) camera.rotateX(recoilOff.current);
     // Phase 5 camera guard (user report: camera pressed inside a dockside
     // container wall): walk the target→camera segment in ~0.55u steps and
     // stop at the last sample outside every building/static AABB. Cheap
@@ -673,6 +694,31 @@ const CREDITS_LINES: Array<[string, string]> = [
   ["", "Port Sable is yours now. The harbour provides."],
 ];
 
+/** Phase 53: the hitmarker — a fixed centre X that flashes when a
+ * melee hit or a bullet connects (Combat stamps G.hitmarkT on the
+ * performance clock; G.hitmarkDown makes it the amber knockdown
+ * variant). Driven by its own rAF so it never re-renders React, and
+ * pointer-events: none like every HUD layer. */
+function Hitmarker() {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      const el = ref.current;
+      if (el) {
+        const age = performance.now() / 1000 - G.hitmarkT;
+        const on = age >= 0 && age < 0.16;
+        el.style.opacity = on ? String(1 - age / 0.16) : "0";
+        el.classList.toggle("down", G.hitmarkDown);
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+  return <div ref={ref} className="hitmarker" aria-hidden="true" />;
+}
+
 export default function App() {
   const playerPositionRef = useRef(G.playerPos);
   const followRef = useRef<THREE.Vector3>(G.followPos);
@@ -786,6 +832,17 @@ export default function App() {
   // their internal state survives close/reopen as with static mounts
   const [phoneMounted, setPhoneMounted] = useState(false);
   const [modMounted, setModMounted] = useState(false);
+  // Phase 52: HAPTICS — the bust/wasted hits land in the hand on
+  // phones (game/haptics.ts gates device + the Settings toggle).
+  const prevBuzzStatusRef = useRef("");
+  useEffect(() => {
+    const s = hud.status;
+    if (s && s !== prevBuzzStatusRef.current) {
+      if (s === "busted") buzz([45, 40, 45]);
+      else if (s === "wasted") buzz(130);
+    }
+    prevBuzzStatusRef.current = s;
+  }, [hud.status]);
   useEffect(() => { if (phoneOpen) setPhoneMounted(true); }, [phoneOpen]);
   useEffect(() => { if (modOpen) setModMounted(true); }, [modOpen]);
   const [areaCard, setAreaCard] = useState<{ title: string; sub: string } | null>(null);
@@ -1020,8 +1077,10 @@ export default function App() {
     };
     const move = (e: MouseEvent) => {
       if (!G.aiming || !mouseAim.held) return;
-      aimState.yaw -= e.movementX * 0.0032;
-      aimState.pitch = Math.max(-0.45, Math.min(0.5, aimState.pitch - e.movementY * 0.0028));
+      // Phase 52: Settings camera sensitivity + invert-Y (drag-look).
+      const f = camSensFactor(), iy = G.settings.camInvertY ? -1 : 1;
+      aimState.yaw -= e.movementX * 0.0032 * f;
+      aimState.pitch = Math.max(-0.45, Math.min(0.5, aimState.pitch - e.movementY * 0.0028 * f * iy));
     };
     window.addEventListener("mousedown", down);
     window.addEventListener("mouseup", up);
@@ -1053,7 +1112,7 @@ export default function App() {
     gameToast("Photo mode — drag to look, Enter captures");
   }, []);
   const exitPhotoMode = useCallback(() => { G.photoMode = false; setPhotoMode(false); }, []);
-  const capturePhoto = useCallback(() => { photoShotRef.current += 1; G.lastPhotoAt = G.timeS; sfx.click(); }, []);
+  const capturePhoto = useCallback(() => { photoShotRef.current += 1; G.lastPhotoAt = G.timeS; sfx.shutter(); }, []); // Phase 57: a real shutter, not the UI click
 
   // multiplayer connect (optional; game is fully playable offline)
   const connectToRoom = useCallback((room: string) => {
@@ -1501,8 +1560,10 @@ export default function App() {
     const move = (e: PointerEvent) => {
       const fp = fpRef.current;
       if (!fp.on || !(e.buttons & 1)) return;
-      fp.yaw -= e.movementX * 0.0032;
-      fp.pitch = THREE.MathUtils.clamp(fp.pitch - e.movementY * 0.0032, -1.05, 1.05);
+      // Phase 52: Settings camera sensitivity + invert-Y (drag-look).
+      const f = camSensFactor(), iy = G.settings.camInvertY ? -1 : 1;
+      fp.yaw -= e.movementX * 0.0032 * f;
+      fp.pitch = THREE.MathUtils.clamp(fp.pitch - e.movementY * 0.0032 * f * iy, -1.05, 1.05);
     };
     window.addEventListener("pointermove", move);
     return () => window.removeEventListener("pointermove", move);
@@ -1532,7 +1593,7 @@ export default function App() {
   }, [started, posterIdx, posterPanels]);
   useEffect(() => {
     if (started || !loaded) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Enter") startLoad(true); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Enter" && !isInteractiveTarget(e.target)) startLoad(true); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1747,6 +1808,7 @@ export default function App() {
       {flash && <div className="damage-flash" />}
       {camFlash && <div className="camera-flash" />}
       {hud.aiming && started && !hud.status && <div className="aim-crosshair" aria-hidden="true" />}
+      {started && !hud.status && <Hitmarker />}
       {started && !hud.status && !photoMode && (
         <section className="hud" aria-label="Game status">
           <div className="hud-topleft">
@@ -2247,7 +2309,7 @@ export default function App() {
           <div className="poster-content">
             <h1 className="game-title">HARBOR<span>FALL</span></h1>
             <p className="tagline">Port Sable · a harbour city of debts, cranes and second chances</p>
-            <p className="version-stamp">v3.0 — Complete Edition</p>
+            <p className="version-stamp">v3.1 — Feel & Life Edition</p>
             {!loaded ? (
               <div className="load-block">
                 <div className="load-bar"><div className="load-fill" style={{ width: sceneReady ? "86%" : "52%" }} /></div>
@@ -2483,7 +2545,10 @@ export default function App() {
             <dl className="key-list">
               <div><dt>WASD / Arrows</dt><dd>Move</dd></div><div><dt>Shift</dt><dd>Sprint</dd></div>
               <div><dt>Space</dt><dd>Jump</dd></div><div><dt>E / F</dt><dd>Enter car · doors · buy · advance dialogue</dd></div>
-              <div><dt>Click / J</dt><dd>Punch — or fire your weapon (SMG auto-fires while held)</dd></div>
+              <div><dt>Click / J</dt><dd>Punch — or fire your weapon (SMG auto-fires while held). Tap-tap-tap with fists or the bat chains a 3-hit combo — the third hit is the finisher</dd></div>
+              <div><dt>Hold Click / J, release</dt><dd>Heavy attack — with fists or the bat, holding the press winds up a haymaker: more damage, real knockback (the light hit still lands on the press)</dd></div>
+              <div><dt>Hold right-mouse / LT (fists or bat out)</dt><dd>Block — melee hits on you land at quarter damage and cost stamina instead of health. It does nothing against bullets or an arrest</dd></div>
+              <div><dt>K / middle-click / pad R3</dt><dd>Dodge step — a short burst in your movement direction (or facing), briefly untouchable by melee, for stamina</dd></div>
               <div><dt>Hold right-mouse / LT</dt><dd>Free-aim — over-shoulder camera, fire along the crosshair</dd></div>
               <div><dt>Q / Tab</dt><dd>Weapon selector — fists · pistol · SMG · carbine · shotgun · bat · bottles</dd></div>
               <div><dt>Bottles</dt><dd>Crates by Club Solace and the pier — Q to the bottle slot, click to throw (breaks shopfront glass)</dd></div>
@@ -2554,14 +2619,16 @@ export default function App() {
             <dl className="key-list">
               <div><dt>Left stick</dt><dd>Move / steer (analog — push further to run; past the edge = sprint)</dd></div>
               <div><dt>Right stick</dt><dd>Camera orbit</dd></div>
-              <div><dt>RT / LT</dt><dd>Accelerate / brake-reverse</dd></div>
-              <div><dt>A</dt><dd>Interact / advance dialogue</dd></div>
+              <div><dt>RT / LT</dt><dd>In a car: accelerate / brake-reverse (analog triggers). On foot: LT aims, RT fires (hold for automatics)</dd></div>
+              <div><dt>A</dt><dd>Interact / enter / advance dialogue — HOLD it for hold-E actions (break-ins, shop counters, service channels)</dd></div>
               <div><dt>B</dt><dd>Exit car · back / pause</dd></div>
-              <div><dt>X</dt><dd>Jump · handbrake (hold, in car)</dd></div>
+              <div><dt>X</dt><dd>Jump · handbrake (hold, in car) · motorcycle wheelie (hold with RT)</dd></div>
               <div><dt>Y</dt><dd>Phone</dd></div>
-              <div><dt>LB / RB</dt><dd>Weapon cycle / horn</dd></div>
+              <div><dt>LB / RB</dt><dd>Weapon cycle / horn — on foot, HOLD RB to surrender</dd></div>
+              <div><dt>Select</dt><dd>Big map</dd></div>
               <div><dt>Start</dt><dd>Pause</dd></div>
-              <div><dt>Touch</dt><dd>Floating analog stick (left thumb, appears where you touch) — gyro steers only while the stick is centred</dd></div>
+              <div><dt>Remaps apply</dt><dd>Pad buttons send your CURRENT key bindings — remap a verb in Pause → Settings and the pad follows it</dd></div>
+              <div><dt>Touch</dt><dd>Floating analog stick (left thumb, appears where you touch) — gyro steers only while the stick is centred; re-centre the gyro in Phone → Settings → Controls &amp; camera</dd></div>
             </dl>
             <button type="button" className="primary" onClick={() => setShowHelp(false)}>Close</button>
           </section>

@@ -970,6 +970,66 @@ export function skyEnvTexture(): THREE.CanvasTexture {
   return t;
 }
 
+// ---------------------------------------------------------------- foliage
+let _foliage: THREE.CanvasTexture | undefined;
+/** Phase 54: clustered leaf-noise for the instanced pine cones and
+ * bush blobs. Painted BRIGHT — a luminance multiplier with a green
+ * bias — because the tree materials already carry their season-tinted
+ * colour (Phase 13 re-tints material.color every frame): map × colour
+ * keeps that palette and the seasonal turn, while the clusters break
+ * the flat-shaded toy-cone read the cones had with a bare colour. */
+export function foliageTexture(): THREE.CanvasTexture {
+  if (_foliage) return _foliage;
+  const rnd = mulberry32(707);
+  const [c, g] = canvas(256);
+  g.fillStyle = "#c7d2ba"; g.fillRect(0, 0, 256, 256);
+  // leaf dabs in three depths: shadowed cores, mid clusters, pale tips
+  for (let i = 0; i < 1500; i++) {
+    const x = rnd() * 256, y = rnd() * 256, r = 2 + rnd() * 6;
+    const v = rnd();
+    g.fillStyle = v < 0.3 ? `rgba(86,102,72,${0.25 + rnd() * 0.3})`
+      : v < 0.75 ? `rgba(138,156,116,${0.25 + rnd() * 0.3})`
+      : `rgba(233,241,215,${0.2 + rnd() * 0.3})`;
+    g.beginPath(); g.ellipse(x, y, r, r * (0.6 + rnd() * 0.5), rnd() * 3, 0, Math.PI * 2); g.fill();
+  }
+  _foliage = finish(c, 2, 2);
+  return _foliage;
+}
+
+/** Phase 54: rewrite a BoxGeometry's UVs so its texture tiles at a
+ * constant WORLD size (one tile ≈ tileW × tileH world units) with a
+ * seeded per-mesh phase offset, instead of stretching 0..1 across
+ * every face. This is what makes two same-material buildings stop
+ * wearing the identical texture in the identical place: panes and
+ * panels hold a constant real-world size at any building size, and
+ * the phase offset gives every building a different slice of the
+ * pattern (a different set of lit windows, grime in different
+ * places). Pure geometry work at build time — no extra materials,
+ * textures or draw calls, so every tier pays the same ~nothing.
+ * When tileH ≥ a face's height the V axis stays 0..1 with no offset:
+ * the facade/plaster canvases carry a vertical sun/grime gradient
+ * that must stay anchored to the building's base. */
+export function scaledBoxUV(geo: THREE.BoxGeometry, w: number, h: number, d: number, tileW: number, tileH: number, seed: number): THREE.BoxGeometry {
+  const rnd = mulberry32(seed * 7919 + 17);
+  const ou = rnd(), ov = rnd();
+  const uv = geo.getAttribute("uv");
+  // BoxGeometry face order: +x, −x, +y, −y, +z, −z — 4 verts each;
+  // per face, U runs along the first dim, V along the second.
+  const dims: Array<[number, number]> = [[d, h], [d, h], [w, d], [w, d], [w, h], [w, h]];
+  for (let f = 0; f < 6; f++) {
+    const [fw, fh] = dims[f];
+    const ru = Math.max(1, fw / tileW);
+    const rv = Math.max(1, fh / tileH);
+    const offV = rv > 1.01 ? ov : 0; // keep anchored gradients anchored
+    for (let v = 0; v < 4; v++) {
+      const i = f * 4 + v;
+      uv.setXY(i, uv.getX(i) * ru + ou, uv.getY(i) * rv + offV);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
 // ---- cloud puffs: overlapping soft blobs, warm-white (tinted at runtime) ----
 let _cloud: THREE.CanvasTexture | undefined;
 export function cloudTexture(): THREE.CanvasTexture {

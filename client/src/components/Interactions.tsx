@@ -6,6 +6,7 @@ import { useEffect, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { G, addCrime, toast, stashTotal, bark, syncWeaponMirrors, persistStoredCars } from "../game/store";
 import { isBind } from "../game/keybinds";
+import { isInteractiveTarget } from "../keyboard";
 import { GARAGE_ZONES, REGISTERS, PAWN_SHOP, INTERIORS, DEALERSHIP, DEALER_CARS, CAR_MODELS, GUN_STORE, VENDOR, HOSPITAL_DOOR } from "../world";
 import { sfx } from "../game/audio";
 import { giveCash, giveItem, rollLootItem, sellStash } from "../game/theft";
@@ -56,6 +57,11 @@ export default function Interactions() {
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
+      // Phase 52: typing in an input (chat, display name, room code)
+      // is never a verb — without this guard, an "e" typed at a shop
+      // counter armed the hold-to-buy clock and an "r" typed while
+      // parked in a garage zone CHARGED a repair.
+      if (isInteractiveTarget(e.target)) return;
       if (isBind(e, "interact") && !e.repeat) eDownAt.current = performance.now() / 1000;
       // R — repair at a garage while sitting in the car (Phase 6: a
       // spiked flat tyre is a $40 line item on the same job)
@@ -72,6 +78,9 @@ export default function Interactions() {
       }
     };
     const up = (e: KeyboardEvent) => {
+      // Phase 52: a keyup inside an input DISARMS (clock reset, so a
+      // hold can never stick) but never fires the tap-browse below.
+      if (isInteractiveTarget(e.target)) { eDownAt.current = -1; return; }
       if (isBind(e, "interact")) {
         // a short tap at a shop counter = browse to the next item
         if (browseCtx.current && eDownAt.current > 0 && performance.now() / 1000 - eDownAt.current < 0.35) {
